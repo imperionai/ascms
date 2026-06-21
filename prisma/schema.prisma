@@ -1,0 +1,294 @@
+// prisma/schema.prisma
+// ASCMS Architecture v1.2 — 13 Tables
+// DO NOT MODIFY without going through FINAL_REQUIREMENTS_v1.1.md change process
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ──────────────────────────────────────────────────────────────────
+
+enum UserRole {
+  ADMIN
+  COACH
+  STUDENT
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+}
+
+enum PaymentMethod {
+  ONLINE
+  OFFLINE
+}
+
+enum PaymentStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REFUNDED
+}
+
+enum FeeStatus {
+  PENDING
+  PAID
+  OVERDUE
+  WAIVED
+}
+
+enum RegistrationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum Gender {
+  MALE
+  FEMALE
+}
+
+enum LogCategory {
+  AUTH
+  PAYMENT
+  REGISTRATION
+  ADMIN
+  SYSTEM
+  ERROR
+}
+
+// ─── Tables ─────────────────────────────────────────────────────────────────
+
+model User {
+  id           Int        @id @default(autoincrement())
+  username     String     @unique
+  email        String?    @unique
+  passwordHash String
+  role         UserRole
+  status       UserStatus @default(ACTIVE)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  student Student?
+  coach   Coach?
+  logs    Log[]
+
+  @@map("users")
+}
+
+model Student {
+  id            Int      @id @default(autoincrement())
+  userId        Int      @unique
+  fullName      String
+  gender        Gender
+  phone         String
+  guardianName  String?
+  guardianPhone String?
+  address       String?
+  joiningDate   DateTime @default(now())
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  user           User           @relation(fields: [userId], references: [id])
+  studentBatches StudentBatch[]
+  feeRecords     FeeRecord[]
+  performances   Performance[]
+
+  @@map("students")
+}
+
+model Coach {
+  id             Int      @id @default(autoincrement())
+  userId         Int      @unique
+  fullName       String
+  phone          String
+  specialization String?
+  joiningDate    DateTime @default(now())
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user    User    @relation(fields: [userId], references: [id])
+  batches Batch[]
+
+  @@map("coaches")
+}
+
+model Sport {
+  id          Int      @id @default(autoincrement())
+  name        String   @unique
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  batches              Batch[]
+  registrationRequests RegistrationRequest[]
+
+  @@map("sports")
+}
+
+model Batch {
+  id           Int      @id @default(autoincrement())
+  name         String
+  sportId      Int
+  coachId      Int
+  schedule     String
+  maxCapacity  Int
+  currentCount Int      @default(0)
+  monthlyFee   Decimal  @db.Decimal(10, 2)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  sport                Sport                 @relation(fields: [sportId], references: [id])
+  coach                Coach                 @relation(fields: [coachId], references: [id])
+  studentBatches       StudentBatch[]
+  registrationRequests RegistrationRequest[]
+
+  @@map("batches")
+}
+
+model StudentBatch {
+  id        Int       @id @default(autoincrement())
+  studentId Int
+  batchId   Int
+  joinedAt  DateTime  @default(now())
+  leftAt    DateTime?
+  isActive  Boolean   @default(true)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  student Student @relation(fields: [studentId], references: [id])
+  batch   Batch   @relation(fields: [batchId], references: [id])
+
+  @@unique([studentId, batchId])
+  @@map("student_batches")
+}
+
+model FeeRecord {
+  id        Int       @id @default(autoincrement())
+  studentId Int
+  month     Int
+  year      Int
+  amount    Decimal   @db.Decimal(10, 2)
+  dueDate   DateTime
+  status    FeeStatus @default(PENDING)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  student  Student   @relation(fields: [studentId], references: [id])
+  payments Payment[]
+
+  @@unique([studentId, month, year])
+  @@map("fee_records")
+}
+
+model Payment {
+  id                Int           @id @default(autoincrement())
+  feeRecordId       Int
+  method            PaymentMethod
+  status            PaymentStatus @default(PENDING)
+  amount            Decimal       @db.Decimal(10, 2)
+  razorpayOrderId   String?
+  razorpayPaymentId String?
+  razorpaySignature String?
+  paidAt            DateTime?
+  notes             String?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  feeRecord FeeRecord @relation(fields: [feeRecordId], references: [id])
+  receipt   Receipt?
+
+  @@map("payments")
+}
+
+model Receipt {
+  id            Int       @id @default(autoincrement())
+  paymentId     Int       @unique
+  receiptNumber String    @unique
+  year          Int
+  sequence      Int
+  pdfUrl        String?
+  whatsappSent  Boolean   @default(false)
+  whatsappSentAt DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  payment Payment @relation(fields: [paymentId], references: [id])
+
+  @@unique([year, sequence])
+  @@map("receipts")
+}
+
+model Performance {
+  id         Int      @id @default(autoincrement())
+  studentId  Int
+  date       DateTime
+  metric     String
+  value      String
+  notes      String?
+  recordedBy Int
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  student Student @relation(fields: [studentId], references: [id])
+
+  @@map("performances")
+}
+
+model Log {
+  id        Int         @id @default(autoincrement())
+  userId    Int?
+  category  LogCategory
+  action    String
+  details   Json?
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime    @default(now())
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@map("logs")
+}
+
+model Setting {
+  id          Int      @id @default(autoincrement())
+  key         String   @unique
+  value       String
+  description String?
+  updatedAt   DateTime @updatedAt
+
+  @@map("settings")
+}
+
+model RegistrationRequest {
+  id              Int                @id @default(autoincrement())
+  username        String
+  sportId         Int
+  batchId         Int
+  fullName        String
+  gender          Gender
+  phone           String
+  address         String?
+  guardianName    String?
+  guardianPhone   String?
+  status          RegistrationStatus @default(PENDING)
+  reviewedBy      Int?
+  reviewedAt      DateTime?
+  rejectionReason String?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  sport Sport @relation(fields: [sportId], references: [id])
+  batch Batch @relation(fields: [batchId], references: [id])
+
+  @@map("registration_requests")
+}
