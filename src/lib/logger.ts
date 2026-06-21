@@ -21,7 +21,7 @@ export async function createLog(payload: LogPayload): Promise<void> {
         userId: payload.userId ?? null,
         category: payload.category,
         action: payload.action,
-        details: payload.details ?? {},
+        details: (payload.details ?? undefined) as object | undefined,
         ipAddress: payload.ipAddress ?? null,
         userAgent: payload.userAgent ?? null,
       },
