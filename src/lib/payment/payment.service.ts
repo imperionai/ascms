@@ -7,7 +7,7 @@
 //
 // Phase boundaries:
 //   Phase 3.3 owns: Payment creation, verification, offline recording, FeeRecord → PAID
-//   Phase 3.4 owns: Receipt generation (not here)
+//   Phase 3.4 owns: Receipt generation — createReceiptService called here after completion
 //   Phase 4.1 owns: WhatsApp delivery (not here)
 //
 // OVERDUE is checked lazily inline — no import from fee.service.ts.
@@ -26,6 +26,7 @@ import type {
   OfflinePaymentInput,
   ListPaymentsInput,
 } from '@/lib/validators/payment'
+import { createReceiptService } from '@/lib/receipt/receipt.service'
 
 // ── Types ───────────────────────────────────────────────────────────────────────
 
@@ -329,6 +330,18 @@ export async function verifyPaymentService(
     throw Errors.NOT_FOUND('Payment')
   }
 
+  // 6. Generate receipt — must never roll back or surface as payment error
+  try {
+    await createReceiptService(existingPayment.id)
+  } catch (receiptError) {
+    await safeLog('RECEIPT_CREATION_FAILED', {
+      paymentId: existingPayment.id,
+      feeRecordId,
+      error: receiptError instanceof Error ? receiptError.message : 'Unknown error',
+    }, userId)
+    // Intentionally suppressed — payment is already completed
+  }
+
   return completed
 }
 
@@ -414,6 +427,18 @@ export async function offlinePaymentService(
 
   if (!completed) {
     throw Errors.NOT_FOUND('Payment')
+  }
+
+  // 6. Generate receipt — must never roll back or surface as payment error
+  try {
+    await createReceiptService(paymentId!)
+  } catch (receiptError) {
+    await safeLog('RECEIPT_CREATION_FAILED', {
+      paymentId: paymentId!,
+      feeRecordId,
+      error: receiptError instanceof Error ? receiptError.message : 'Unknown error',
+    }, adminUserId)
+    // Intentionally suppressed — payment is already completed
   }
 
   return completed

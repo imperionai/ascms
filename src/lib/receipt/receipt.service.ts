@@ -1,0 +1,427 @@
+// src/lib/receipt/receipt.service.ts
+// Receipt management business logic — called by route handlers and payment.service.ts.
+// No HTTP concerns (no NextRequest / NextResponse).
+// Uses AppError + Errors factory pattern — no ReceiptServiceError class.
+// logger.admin() used for all receipt audit events via safeLog().
+// Services return raw Prisma types — route handlers handle serialization.
+//
+// Phase boundaries:
+//   Phase 3.4 owns: Receipt DB record creation, receipt listing
+//   Phase 3.4 defers: PDF generation (pdfUrl = null until branding assets available)
+//   Phase 4.1 owns: WhatsApp delivery (whatsappSent = false on creation)
+//
+// createReceiptService() is called by payment.service.ts after payment completes.
+// Receipt creation failure must never roll back a completed payment — callers
+// must wrap createReceiptService() in a try/catch and suppress errors.
+
+import { Prisma }           from '@prisma/client'
+import { prisma }           from '@/lib/prisma'
+import { logger }           from '@/lib/logger'
+import { AppError, Errors } from '@/lib/errors'
+import { generateReceiptNumber } from '@/lib/receipt'
+import type { ListReceiptsInput } from '@/lib/validators/receipt'
+
+// ── Types ───────────────────────────────────────────────────────────────────────
+
+export interface ReceiptSummary {
+  id:            number
+  receiptNumber: string
+  year:          number
+  sequence:      number
+  pdfUrl:        string | null
+  whatsappSent:  boolean
+  createdAt:     Date
+  payment: {
+    id:     number
+    method: string
+    amount: Prisma.Decimal
+    paidAt: Date | null
+    feeRecord: {
+      id:     number
+      month:  number
+      year:   number
+      student: {
+        id:       number
+        fullName: string
+        user: {
+          username: string
+        }
+      }
+    }
+  }
+}
+
+export interface ReceiptDetail {
+  id:              number
+  receiptNumber:   string
+  year:            number
+  sequence:        number
+  pdfUrl:          string | null
+  whatsappSent:    boolean
+  whatsappSentAt:  Date | null
+  createdAt:       Date
+  updatedAt:       Date
+  payment: {
+    id:                number
+    method:            string
+    status:            string
+    amount:            Prisma.Decimal
+    razorpayOrderId:   string | null
+    razorpayPaymentId: string | null
+    paidAt:            Date | null
+    notes:             string | null
+    feeRecord: {
+      id:     number
+      month:  number
+      year:   number
+      amount: Prisma.Decimal
+      student: {
+        id:           number
+        fullName:     string
+        phone:        string
+        guardianName: string | null
+        user: {
+          username: string
+        }
+      }
+    }
+  }
+}
+
+export interface ListReceiptsResult {
+  receipts: ReceiptSummary[]
+  pagination: {
+    page:       number
+    limit:      number
+    total:      number
+    totalPages: number
+  }
+}
+
+// ── createReceiptService ────────────────────────────────────────────────────────
+// Creates a Receipt record for a completed Payment.
+// Called by payment.service.ts after verifyPaymentService and offlinePaymentService.
+//
+// Duplicate protection: if a receipt already exists for the given paymentId,
+// the existing receipt is returned without error (idempotent).
+//
+// PDF generation deferred: pdfUrl = null.
+// WhatsApp deferred to Phase 4.1: whatsappSent = false, whatsappSentAt = null.
+//
+// IMPORTANT: callers must wrap this in try/catch — receipt creation failure
+// must never roll back or surface as an error on a completed payment.
+
+export async function createReceiptService(
+  paymentId: number
+): Promise<ReceiptDetail> {
+
+  // 1. Guard: confirm payment exists and is COMPLETED
+  const payment = await prisma.payment.findUnique({
+    where:  { id: paymentId },
+    select: {
+      id:     true,
+      status: true,
+    },
+  })
+
+  if (!payment) {
+    throw Errors.NOT_FOUND('Payment')
+  }
+
+  if (payment.status !== 'COMPLETED') {
+    throw new AppError(
+      'Receipt can only be generated for a completed payment',
+      400,
+      'VALIDATION_ERROR'
+    )
+  }
+
+  // 2. Duplicate protection: return existing receipt if already created
+  const existing = await prisma.receipt.findUnique({
+    where:  { paymentId },
+    select: receiptDetailSelect,
+  })
+
+  if (existing) {
+    return existing
+  }
+
+  // 3. Generate receipt number — uses existing src/lib/receipt.ts utility
+  //    Sequence gaps are acceptable (see Architecture Decision 1).
+  const { receiptNumber, year, sequence } = await generateReceiptNumber()
+
+  // 4. Create receipt record
+  //    pdfUrl = null (deferred to PDF sub-phase)
+  //    whatsappSent = false (deferred to Phase 4.1)
+  const receipt = await prisma.receipt.create({
+    data: {
+      paymentId,
+      receiptNumber,
+      year,
+      sequence,
+      pdfUrl:         null,
+      whatsappSent:   false,
+      whatsappSentAt: null,
+    },
+    select: receiptDetailSelect,
+  })
+
+  await safeLog('RECEIPT_CREATED', {
+    receiptId:     receipt.id,
+    receiptNumber: receipt.receiptNumber,
+    paymentId,
+    year,
+    sequence,
+  })
+
+  return receipt
+}
+
+// ── getReceiptService ───────────────────────────────────────────────────────────
+// Returns full receipt detail for admin or student view.
+// studentId is passed for student-facing calls to enforce ownership.
+// For admin calls, pass studentId = undefined to skip ownership check.
+
+export async function getReceiptService(
+  receiptId: number,
+  studentId?: number
+): Promise<ReceiptDetail> {
+
+  const receipt = await prisma.receipt.findUnique({
+    where:  { id: receiptId },
+    select: receiptDetailSelect,
+  })
+
+  if (!receipt) {
+    throw Errors.NOT_FOUND('Receipt')
+  }
+
+  // Ownership check for student-facing calls
+  if (studentId !== undefined) {
+    if (receipt.payment.feeRecord.student.id !== studentId) {
+      throw Errors.FORBIDDEN()
+    }
+  }
+
+  return receipt
+}
+
+// ── listReceiptsService ─────────────────────────────────────────────────────────
+// Returns paginated receipts for admin view.
+// Supports filtering by studentId, year, and month.
+// month filter joins through payment → feeRecord.month.
+
+export async function listReceiptsService(
+  input: ListReceiptsInput
+): Promise<ListReceiptsResult> {
+
+  const { page, limit, studentId, year, month } = input
+  const skip = (page - 1) * limit
+
+  const where: Prisma.ReceiptWhereInput = {}
+
+  if (studentId !== undefined) {
+    where.payment = {
+      feeRecord: { studentId },
+    }
+  }
+
+  if (year !== undefined) {
+    where.year = year
+  }
+
+  if (month !== undefined) {
+    // month filter requires joining through payment → feeRecord.month
+    // merge with existing payment filter if studentId already set
+    where.payment = {
+      ...(where.payment as Prisma.PaymentWhereInput | undefined),
+      feeRecord: {
+        ...(
+          (where.payment as Prisma.PaymentWhereInput | undefined)
+            ?.feeRecord as Prisma.FeeRecordWhereInput | undefined
+        ),
+        month,
+      },
+    }
+  }
+
+  const [receipts, total] = await prisma.$transaction([
+    prisma.receipt.findMany({
+      where,
+      select: receiptSummarySelect,
+      orderBy: { createdAt: 'desc' },
+      skip,
+      take: limit,
+    }),
+    prisma.receipt.count({ where }),
+  ])
+
+  return {
+    receipts,
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: Math.ceil(total / limit),
+    },
+  }
+}
+
+// ── getStudentReceiptsService ───────────────────────────────────────────────────
+// Returns receipts for the authenticated student within the 3-month window.
+// studentId resolved from User.id inside this function — matches fee/payment pattern.
+// 3-month window: current month + 2 prior months, year-boundary safe.
+
+export async function getStudentReceiptsService(
+  userId: number
+): Promise<ReceiptSummary[]> {
+
+  // 1. Resolve student from userId
+  const student = await prisma.student.findUnique({
+    where:  { userId },
+    select: { id: true },
+  })
+
+  if (!student) {
+    throw Errors.NOT_FOUND('Student')
+  }
+
+  // 2. Build 3-month window — current month + 2 prior, year-boundary safe
+  const window = compute3MonthWindow(new Date())
+
+  // 3. Fetch receipts within window for this student
+  const receipts = await prisma.receipt.findMany({
+    where: {
+      payment: {
+        feeRecord: {
+          studentId: student.id,
+          OR: window.map(({ month, year }) => ({ month, year })),
+        },
+      },
+    },
+    select:  receiptSummarySelect,
+    orderBy: { createdAt: 'desc' },
+  })
+
+  return receipts
+}
+
+// ── compute3MonthWindow ─────────────────────────────────────────────────────────
+// Returns current month + previous 2 months as (month, year) pairs.
+// Year-boundary safe — e.g. Feb 2027 → Dec 2026, Jan 2027, Feb 2027.
+// Mirrors the same function in fee.service.ts — defined locally to keep
+// receipt.service.ts self-contained with no cross-service imports.
+
+function compute3MonthWindow(
+  now: Date
+): Array<{ month: number; year: number }> {
+  const result: Array<{ month: number; year: number }> = []
+
+  for (let i = 0; i < 3; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1)
+    result.push({
+      month: d.getMonth() + 1,
+      year:  d.getFullYear(),
+    })
+  }
+
+  return result
+}
+
+// ── receiptSummarySelect ────────────────────────────────────────────────────────
+// Shared select for list endpoints — includes enough for list display.
+
+const receiptSummarySelect = {
+  id:            true,
+  receiptNumber: true,
+  year:          true,
+  sequence:      true,
+  pdfUrl:        true,
+  whatsappSent:  true,
+  createdAt:     true,
+  payment: {
+    select: {
+      id:     true,
+      method: true,
+      amount: true,
+      paidAt: true,
+      feeRecord: {
+        select: {
+          id:    true,
+          month: true,
+          year:  true,
+          student: {
+            select: {
+              id:       true,
+              fullName: true,
+              user: {
+                select: { username: true },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+} satisfies Prisma.ReceiptSelect
+
+// ── receiptDetailSelect ─────────────────────────────────────────────────────────
+// Shared select for detail endpoints — full receipt with payment + feeRecord data.
+
+const receiptDetailSelect = {
+  id:             true,
+  receiptNumber:  true,
+  year:           true,
+  sequence:       true,
+  pdfUrl:         true,
+  whatsappSent:   true,
+  whatsappSentAt: true,
+  createdAt:      true,
+  updatedAt:      true,
+  payment: {
+    select: {
+      id:                true,
+      method:            true,
+      status:            true,
+      amount:            true,
+      razorpayOrderId:   true,
+      razorpayPaymentId: true,
+      paidAt:            true,
+      notes:             true,
+      feeRecord: {
+        select: {
+          id:     true,
+          month:  true,
+          year:   true,
+          amount: true,
+          student: {
+            select: {
+              id:           true,
+              fullName:     true,
+              phone:        true,
+              guardianName: true,
+              user: {
+                select: { username: true },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+} satisfies Prisma.ReceiptSelect
+
+// ── safeLog ─────────────────────────────────────────────────────────────────────
+// Logging failures must never break any receipt operation.
+
+async function safeLog(
+  action:   string,
+  details?: Record<string, unknown>,
+  userId?:  number
+): Promise<void> {
+  try {
+    await logger.admin(action, details, userId)
+  } catch {
+    // Intentionally swallowed.
+  }
+}
