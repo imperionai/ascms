@@ -8,7 +8,7 @@
 // Phase boundaries:
 //   Phase 3.4 owns: Receipt DB record creation, receipt listing
 //   Phase 4.1A owns: PDF generation + Vercel Blob upload — implemented here
-//   Phase 4.1B owns: WhatsApp document delivery (whatsappSent = false on creation)
+//   Phase 4.1B owns: WhatsApp document delivery — implemented here
 //
 // createReceiptService() is called by payment.service.ts after payment completes.
 // Receipt creation failure must never roll back a completed payment — callers
@@ -19,9 +19,10 @@ import { Prisma }           from '@prisma/client'
 import { prisma }           from '@/lib/prisma'
 import { logger }           from '@/lib/logger'
 import { AppError, Errors } from '@/lib/errors'
-import { generateReceiptNumber } from '@/lib/receipt'
-import { generateReceiptPdf }    from '@/lib/pdf/pdf.service'
-import { uploadReceiptPdf }      from '@/lib/storage/blob'
+import { generateReceiptNumber }  from '@/lib/receipt'
+import { generateReceiptPdf }     from '@/lib/pdf/pdf.service'
+import { uploadReceiptPdf }       from '@/lib/storage/blob'
+import { sendReceiptDocument }    from '@/lib/whatsapp'
 import type { ListReceiptsInput } from '@/lib/validators/receipt'
 
 // ── Types ───────────────────────────────────────────────────────────────────────
@@ -185,20 +186,86 @@ export async function createReceiptService(
   //    Failure must never surface to the caller — receipt row already committed.
   try {
     const pdfBuffer = await generateReceiptPdf(receipt.id)
-    const pdfUrl    = await uploadReceiptPdf(pdfBuffer, receiptNumber, year)
+
+    await safeLog('PDF_GENERATED', {
+      receiptId:     receipt.id,
+      receiptNumber: receipt.receiptNumber,
+    })
+
+    const pdfUrl = await uploadReceiptPdf(pdfBuffer, receiptNumber, year)
 
     await prisma.receipt.update({
       where: { id: receipt.id },
       data:  { pdfUrl },
     })
 
-    await safeLog('PDF_GENERATED', {
+    await safeLog('PDF_UPLOADED', {
       receiptId:     receipt.id,
       receiptNumber: receipt.receiptNumber,
       pdfUrl,
     })
 
-    // Return receipt with pdfUrl populated
+    // 6. Send PDF as WhatsApp document
+    //    Only attempted when pdfUrl is confirmed set.
+    //    Failure must never surface — PDF and receipt are already committed.
+    const student   = receipt.payment.feeRecord.student
+    const feeRecord = receipt.payment.feeRecord
+
+    try {
+      const waResult = await sendReceiptDocument({
+        recipientPhone: normalizePhone(student.phone),
+        pdfUrl,
+        receiptNumber:  receipt.receiptNumber,
+        studentName:    student.fullName,
+        amount:         receipt.payment.amount.toString(),
+        month:          monthName(feeRecord.month),
+        year:           feeRecord.year,
+      })
+
+      if (waResult.success) {
+        const now = new Date()
+
+        try {
+          await prisma.receipt.update({
+            where: { id: receipt.id },
+            data:  { whatsappSent: true, whatsappSentAt: now },
+          })
+        } catch (dbError) {
+          await safeLog('WHATSAPP_STATUS_UPDATE_FAILED', {
+            receiptId:     receipt.id,
+            receiptNumber: receipt.receiptNumber,
+            error: dbError instanceof Error ? dbError.message : 'Unknown error',
+          })
+          // DB update failed but message was sent — return with pdfUrl only
+          return { ...receipt, pdfUrl }
+        }
+
+        await safeLog('WHATSAPP_RECEIPT_SENT', {
+          receiptId:     receipt.id,
+          receiptNumber: receipt.receiptNumber,
+          messageId:     waResult.messageId,
+          phone:         normalizePhone(student.phone),
+        })
+
+        return { ...receipt, pdfUrl, whatsappSent: true, whatsappSentAt: now }
+
+      } else {
+        await safeLog('WHATSAPP_RECEIPT_FAILED', {
+          receiptId:     receipt.id,
+          receiptNumber: receipt.receiptNumber,
+          phone:         normalizePhone(student.phone),
+          error:         waResult.error,
+        })
+      }
+    } catch (waError) {
+      await safeLog('WHATSAPP_RECEIPT_FAILED', {
+        receiptId:     receipt.id,
+        receiptNumber: receipt.receiptNumber,
+        error: waError instanceof Error ? waError.message : 'Unknown WhatsApp error',
+      })
+    }
+
+    // WhatsApp failed — return with pdfUrl, whatsappSent remains false
     return { ...receipt, pdfUrl }
 
   } catch (pdfError) {
@@ -207,7 +274,7 @@ export async function createReceiptService(
       receiptNumber: receipt.receiptNumber,
       error: pdfError instanceof Error ? pdfError.message : 'Unknown error',
     })
-    // Return receipt with pdfUrl = null — acceptable, can be retried by admin
+    // Return receipt with pdfUrl = null — WhatsApp not attempted
     return receipt
   }
 }
@@ -339,6 +406,26 @@ export async function getStudentReceiptsService(
   })
 
   return receipts
+}
+
+// ── normalizePhone ───────────────────────────────────────────────────────────────
+// Normalizes an Indian mobile number to WhatsApp format: 91XXXXXXXXXX (no +).
+// Accepts: 9876543210 | 919876543210 | +919876543210
+
+function normalizePhone(phone: string): string {
+  const digits = phone.replace(/\D/g, '')   // strip all non-digits
+  if (digits.length === 10) return '91' + digits
+  if (digits.length === 12 && digits.startsWith('91')) return digits
+  // Fallback — return as-is stripped of non-digits
+  return digits
+}
+
+// ── monthName ────────────────────────────────────────────────────────────────────
+// Converts a 1-indexed month integer to a full English month name.
+// Example: 6 → "June"
+
+function monthName(month: number): string {
+  return new Date(2000, month - 1, 1).toLocaleString('en-IN', { month: 'long' })
 }
 
 // ── compute3MonthWindow ─────────────────────────────────────────────────────────
