@@ -10,7 +10,7 @@ import { verifyPaymentSchema } from '@/lib/validators/payment'
 import { verifyPaymentService } from '@/lib/payment/payment.service'
 import { handleApiError, AppError } from '@/lib/errors'
 import { successResponse } from '@/lib/response'
-
+export const runtime = 'nodejs'
 // ── POST /api/student/payments/verify ──────────────────────────────────────────
 
 export async function POST(request: NextRequest) {

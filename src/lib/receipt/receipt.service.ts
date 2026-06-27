@@ -7,18 +7,21 @@
 //
 // Phase boundaries:
 //   Phase 3.4 owns: Receipt DB record creation, receipt listing
-//   Phase 3.4 defers: PDF generation (pdfUrl = null until branding assets available)
-//   Phase 4.1 owns: WhatsApp delivery (whatsappSent = false on creation)
+//   Phase 4.1A owns: PDF generation + Vercel Blob upload — implemented here
+//   Phase 4.1B owns: WhatsApp document delivery (whatsappSent = false on creation)
 //
 // createReceiptService() is called by payment.service.ts after payment completes.
 // Receipt creation failure must never roll back a completed payment — callers
 // must wrap createReceiptService() in a try/catch and suppress errors.
+// WhatsApp failure must never fail receipt creation — caught and logged internally.
 
 import { Prisma }           from '@prisma/client'
 import { prisma }           from '@/lib/prisma'
 import { logger }           from '@/lib/logger'
 import { AppError, Errors } from '@/lib/errors'
 import { generateReceiptNumber } from '@/lib/receipt'
+import { generateReceiptPdf }    from '@/lib/pdf/pdf.service'
+import { uploadReceiptPdf }      from '@/lib/storage/blob'
 import type { ListReceiptsInput } from '@/lib/validators/receipt'
 
 // ── Types ───────────────────────────────────────────────────────────────────────
@@ -99,14 +102,18 @@ export interface ListReceiptsResult {
 }
 
 // ── createReceiptService ────────────────────────────────────────────────────────
-// Creates a Receipt record for a completed Payment.
+// Creates a Receipt record for a completed Payment, then generates the PDF
+// and uploads it to Vercel Blob, saving the public URL in Receipt.pdfUrl.
 // Called by payment.service.ts after verifyPaymentService and offlinePaymentService.
 //
 // Duplicate protection: if a receipt already exists for the given paymentId,
 // the existing receipt is returned without error (idempotent).
 //
-// PDF generation deferred: pdfUrl = null.
-// WhatsApp deferred to Phase 4.1: whatsappSent = false, whatsappSentAt = null.
+// PDF generation: attempted after receipt DB row is created.
+//   — On success: Receipt.pdfUrl = Vercel Blob public URL
+//   — On failure: logged and suppressed — receipt returned with pdfUrl = null
+//
+// WhatsApp delivery: Phase 4.1B — not implemented here.
 //
 // IMPORTANT: callers must wrap this in try/catch — receipt creation failure
 // must never roll back or surface as an error on a completed payment.
@@ -151,8 +158,8 @@ export async function createReceiptService(
   const { receiptNumber, year, sequence } = await generateReceiptNumber()
 
   // 4. Create receipt record
-  //    pdfUrl = null (deferred to PDF sub-phase)
-  //    whatsappSent = false (deferred to Phase 4.1)
+  //    pdfUrl = null initially — updated below if PDF generation succeeds
+  //    whatsappSent = false (Phase 4.1B)
   const receipt = await prisma.receipt.create({
     data: {
       paymentId,
@@ -174,7 +181,35 @@ export async function createReceiptService(
     sequence,
   })
 
-  return receipt
+  // 5. Generate PDF and upload to Vercel Blob
+  //    Failure must never surface to the caller — receipt row already committed.
+  try {
+    const pdfBuffer = await generateReceiptPdf(receipt.id)
+    const pdfUrl    = await uploadReceiptPdf(pdfBuffer, receiptNumber, year)
+
+    await prisma.receipt.update({
+      where: { id: receipt.id },
+      data:  { pdfUrl },
+    })
+
+    await safeLog('PDF_GENERATED', {
+      receiptId:     receipt.id,
+      receiptNumber: receipt.receiptNumber,
+      pdfUrl,
+    })
+
+    // Return receipt with pdfUrl populated
+    return { ...receipt, pdfUrl }
+
+  } catch (pdfError) {
+    await safeLog('PDF_GENERATION_FAILED', {
+      receiptId:     receipt.id,
+      receiptNumber: receipt.receiptNumber,
+      error: pdfError instanceof Error ? pdfError.message : 'Unknown error',
+    })
+    // Return receipt with pdfUrl = null — acceptable, can be retried by admin
+    return receipt
+  }
 }
 
 // ── getReceiptService ───────────────────────────────────────────────────────────

@@ -9,6 +9,7 @@ import { offlinePaymentSchema } from '@/lib/validators/payment'
 import { offlinePaymentService } from '@/lib/payment/payment.service'
 import { handleApiError, AppError } from '@/lib/errors'
 import { createdResponse } from '@/lib/response'
+export const runtime = 'nodejs'
 
 // ── POST /api/admin/payments/offline ───────────────────────────────────────────
 

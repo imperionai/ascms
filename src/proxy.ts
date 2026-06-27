@@ -28,8 +28,13 @@ const ROLE_ROUTES: Record<string, string[]> = {
 }
 
 export async function proxy(request: NextRequest) {
-  const { pathname } = request.nextUrl
 
+
+  const { pathname } = request.nextUrl
+  // Allow all static files from the public folder
+  if (pathname.includes('.')) {
+    return NextResponse.next()
+  }
   // ── 1. Allow public routes ───────────────────────────────────────────
   if (PUBLIC_ROUTES.some((route) => pathname.startsWith(route))) {
     return NextResponse.next()
@@ -105,6 +110,6 @@ export async function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
-    '/((?!_next/static|_next/image|favicon.ico|public/).*)',
+    '/((?!_next/static|_next/image|favicon.ico).*)',
   ],
 }
