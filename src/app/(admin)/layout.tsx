@@ -1,16 +1,47 @@
-// src/app/(admin)/layout.tsx
+'use client';
 
-import Header from '@/components/layout/Header'
-import Sidebar from '@/components/layout/Sidebar'
+import { usePathname } from 'next/navigation';
+import {
+  LayoutDashboard,
+  Users,
+  UserCog,
+  Dumbbell,
+  Calendar,
+  CreditCard,
+  Receipt,
+  BarChart2,
+  Settings,
+} from 'lucide-react';
+import { AppShell, type NavItem } from '@/components/shared/AppShell';
+import ErrorBoundary from '@/components/shared/ErrorBoundary';
+import { PageLoader } from '@/components/shared/PageLoader';
+import { useRoleGuard } from '@/frontend/auth/hooks';
+
+const NAV_ITEMS: NavItem[] = [
+  { label: 'Dashboard', href: '/dashboard', icon: <LayoutDashboard className="h-4 w-4" /> },
+  { label: 'Students', href: '/students', icon: <Users className="h-4 w-4" /> },
+  { label: 'Coaches', href: '/coaches', icon: <UserCog className="h-4 w-4" /> },
+  { label: 'Sports', href: '/sports', icon: <Dumbbell className="h-4 w-4" /> },
+  { label: 'Batches', href: '/batches', icon: <Calendar className="h-4 w-4" /> },
+  { label: 'Fee Management', href: '/fees', icon: <CreditCard className="h-4 w-4" /> },
+  { label: 'Payments & Receipts', href: '/payments', icon: <Receipt className="h-4 w-4" /> },
+  { label: 'Reports', href: '/reports', icon: <BarChart2 className="h-4 w-4" /> },
+  { label: 'Settings', href: '/settings', icon: <Settings className="h-4 w-4" /> },
+];
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
+  const { isLoading, isAuthorized } = useRoleGuard('ADMIN');
+  const pathname = usePathname();
+
+  if (isLoading || !isAuthorized) {
+    return <PageLoader />;
+  }
+
   return (
-    <div className="min-h-screen flex flex-col">
-      <Header />
-      <div className="flex flex-1">
-        <Sidebar />
-        <main className="flex-1 p-6">{children}</main>
-      </div>
-    </div>
-  )
+    <ErrorBoundary>
+      <AppShell navItems={NAV_ITEMS} activeHref={pathname} portalName="Admin Portal">
+        {children}
+      </AppShell>
+    </ErrorBoundary>
+  );
 }

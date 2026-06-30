@@ -1,11 +1,16 @@
-// src/app/(admin)/dashboard/page.tsx
-// Admin dashboard — implementation in later phases
+import type { Metadata } from 'next';
 
-export default function AdminDashboard() {
+export const metadata: Metadata = {
+  title: 'Dashboard',
+};
+
+export default function AdminDashboardPage() {
   return (
-    <div>
-      <h1 className="text-2xl font-bold">Admin Dashboard</h1>
-      <p className="text-muted-foreground mt-2">Phase 1.1 — placeholder</p>
+    <div className="space-y-4">
+      <h2 className="text-xl font-semibold text-foreground">Dashboard</h2>
+      <p className="text-sm text-muted-foreground">
+        Admin dashboard — to be implemented in Phase 5.2.
+      </p>
     </div>
-  )
+  );
 }

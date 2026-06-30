@@ -1,16 +1,40 @@
-// src/app/(student)/layout.tsx
+'use client';
 
-import Header from '@/components/layout/Header'
-import Sidebar from '@/components/layout/Sidebar'
+import { usePathname } from 'next/navigation';
+import { LayoutDashboard, CreditCard, Receipt, TrendingUp } from 'lucide-react';
+import { AppShell, type NavItem } from '@/components/shared/AppShell';
+import ErrorBoundary from '@/components/shared/ErrorBoundary';
+import { PageLoader } from '@/components/shared/PageLoader';
+import { useRoleGuard } from '@/frontend/auth/hooks';
+
+const NAV_ITEMS: NavItem[] = [
+  {
+    label: 'Dashboard',
+    href: '/student-dashboard',
+    icon: <LayoutDashboard className="h-4 w-4" />,
+  },
+  { label: 'My Fees', href: '/student/fees', icon: <CreditCard className="h-4 w-4" /> },
+  { label: 'Receipts', href: '/student/receipts', icon: <Receipt className="h-4 w-4" /> },
+  {
+    label: 'Performance',
+    href: '/student/performance',
+    icon: <TrendingUp className="h-4 w-4" />,
+  },
+];
 
 export default function StudentLayout({ children }: { children: React.ReactNode }) {
+  const { isLoading, isAuthorized } = useRoleGuard('STUDENT');
+  const pathname = usePathname();
+
+  if (isLoading || !isAuthorized) {
+    return <PageLoader />;
+  }
+
   return (
-    <div className="min-h-screen flex flex-col">
-      <Header />
-      <div className="flex flex-1">
-        <Sidebar />
-        <main className="flex-1 p-6">{children}</main>
-      </div>
-    </div>
-  )
+    <ErrorBoundary>
+      <AppShell navItems={NAV_ITEMS} activeHref={pathname} portalName="Student Portal">
+        {children}
+      </AppShell>
+    </ErrorBoundary>
+  );
 }

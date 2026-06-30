@@ -1,10 +1,16 @@
-// src/app/(coach)/dashboard/page.tsx
+import type { Metadata } from 'next';
 
-export default function CoachDashboard() {
+export const metadata: Metadata = {
+  title: 'Coach Dashboard',
+};
+
+export default function CoachDashboardPage() {
   return (
-    <div>
-      <h1 className="text-2xl font-bold">Coach Dashboard</h1>
-      <p className="text-muted-foreground mt-2">Phase 1.1 — placeholder</p>
+    <div className="space-y-4">
+      <h2 className="text-xl font-semibold text-foreground">Coach Dashboard</h2>
+      <p className="text-sm text-muted-foreground">
+        Coach portal — to be implemented in Phase 5.4.
+      </p>
     </div>
-  )
+  );
 }
