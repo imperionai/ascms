@@ -19,34 +19,34 @@ export interface RegistrationRequestMeta {
 }
 
 export interface SubmitRegistrationResult {
-  id:       number
+  id: number
   username: string
 }
 
 export interface ApproveRegistrationResult {
   registrationRequestId: number
-  userId:                number
-  studentId:             number
-  username:              string
+  userId: number
+  studentId: number
+  username: string
 }
 
 export interface ListRegistrationsResult {
   registrations: {
-    id:              number
-    username:        string
-    fullName:        string
-    gender:          string
-    phone:           string
-    status:          string
+    id: number
+    username: string
+    fullName: string
+    gender: string
+    phone: string
+    status: string
     rejectionReason: string | null
-    createdAt:       Date
-    sport:           { name: string }
-    batch:           { name: string }
+    createdAt: Date
+    sport: { name: string }
+    batch: { name: string }
   }[]
   pagination: {
-    page:       number
-    limit:      number
-    total:      number
+    page: number
+    limit: number
+    total: number
     totalPages: number
   }
 }
@@ -67,7 +67,7 @@ export class RegistrationServiceError extends Error {
 
 async function validateSport(sportId: number): Promise<void> {
   const sport = await prisma.sport.findUnique({
-    where:  { id: sportId },
+    where: { id: sportId },
     select: { id: true, isActive: true },
   })
 
@@ -87,12 +87,12 @@ async function validateSport(sportId: number): Promise<void> {
 
 async function validateBatch(batchId: number, sportId: number): Promise<void> {
   const batch = await prisma.batch.findUnique({
-    where:  { id: batchId },
+    where: { id: batchId },
     select: {
-      id:           true,
-      sportId:      true,
-      isActive:     true,
-      maxCapacity:  true,
+      id: true,
+      sportId: true,
+      isActive: true,
+      maxCapacity: true,
       currentCount: true,
     },
   })
@@ -124,7 +124,7 @@ async function validateBatch(batchId: number, sportId: number): Promise<void> {
 
 async function validateUsername(username: string): Promise<void> {
   const existingUser = await prisma.user.findUnique({
-    where:  { username },
+    where: { username },
     select: { id: true },
   })
 
@@ -169,22 +169,28 @@ export async function submitRegistrationService(
   // 3. Validate username
   await validateUsername(username)
 
-  // 4. Create registration request
+  // 4. Hash the student-chosen password immediately.
+  //    Only the hash is ever persisted — plaintext never touches the database
+  //    or any log line.
+  const passwordHash = await hashPassword(input.password)
+
+  // 5. Create registration request
   const request = await prisma.registrationRequest.create({
     data: {
       username,
-      fullName:      input.fullName.trim(),
-      gender:        input.gender,
-      phone:         input.phone,
-      address:       input.address?.trim()      ?? null,
-      guardianName:  input.guardianName?.trim()  ?? null,
-      guardianPhone: input.guardianPhone         ?? null,
-      sportId:       input.sportId,
-      batchId:       input.batchId,
-      status:        'PENDING',
+      fullName: input.fullName.trim(),
+      gender: input.gender,
+      phone: input.phone,
+      address: input.address?.trim() ?? null,
+      guardianName: input.guardianName?.trim() ?? null,
+      guardianPhone: input.guardianPhone ?? null,
+      sportId: input.sportId,
+      batchId: input.batchId,
+      passwordHash,
+      status: 'PENDING',
     },
     select: {
-      id:       true,
+      id: true,
       username: true,
     },
   })
@@ -198,7 +204,7 @@ export async function submitRegistrationService(
   })
 
   return {
-    id:       request.id,
+    id: request.id,
     username: request.username,
   }
 }
@@ -212,19 +218,20 @@ export async function approveRegistrationService(
 
   // 1. Fetch registration request
   const request = await prisma.registrationRequest.findUnique({
-    where:  { id: registrationRequestId },
+    where: { id: registrationRequestId },
     select: {
-      id:            true,
-      status:        true,
-      username:      true,
-      fullName:      true,
-      gender:        true,
-      phone:         true,
-      address:       true,
-      guardianName:  true,
+      id: true,
+      status: true,
+      username: true,
+      fullName: true,
+      gender: true,
+      phone: true,
+      address: true,
+      guardianName: true,
       guardianPhone: true,
-      sportId:       true,
-      batchId:       true,
+      sportId: true,
+      batchId: true,
+      passwordHash: true,
     },
   })
 
@@ -246,8 +253,10 @@ export async function approveRegistrationService(
   // 4. Recheck batch capacity — Stage 2 (race condition prevention)
   await validateBatch(request.batchId, request.sportId)
 
-  // 5. Hash initial password — phone number is the initial password
-  const passwordHash = await hashPassword(request.phone)
+  // 5. Use the password hash captured at submission time.
+  //    The student chose this password themselves — the admin never sees it,
+  //    and it is never re-derived from phone or any other field.
+  const { passwordHash } = request
 
   // 6. All DB writes in one interactive transaction
   const txResult = await prisma.$transaction(async (tx) => {
@@ -255,11 +264,11 @@ export async function approveRegistrationService(
     // 6a. Create User
     const newUser = await tx.user.create({
       data: {
-        username:     request.username,
+        username: request.username,
         passwordHash,
-        role:         'STUDENT',
-        status:       'ACTIVE',
-        email:        null,
+        role: 'STUDENT',
+        status: 'ACTIVE',
+        email: null,
       },
       select: { id: true, username: true },
     })
@@ -267,13 +276,13 @@ export async function approveRegistrationService(
     // 6b. Create Student
     const newStudent = await tx.student.create({
       data: {
-        userId:        newUser.id,
-        fullName:      request.fullName,
-        gender:        request.gender,
-        phone:         request.phone,
-        address:       request.address       ?? null,
-        guardianName:  request.guardianName   ?? null,
-        guardianPhone: request.guardianPhone  ?? null,
+        userId: newUser.id,
+        fullName: request.fullName,
+        gender: request.gender,
+        phone: request.phone,
+        address: request.address ?? null,
+        guardianName: request.guardianName ?? null,
+        guardianPhone: request.guardianPhone ?? null,
       },
       select: { id: true },
     })
@@ -282,21 +291,21 @@ export async function approveRegistrationService(
     await tx.studentBatch.create({
       data: {
         studentId: newStudent.id,
-        batchId:   request.batchId,
+        batchId: request.batchId,
       },
     })
 
     // 6d. Increment Batch.currentCount
     await tx.batch.update({
       where: { id: request.batchId },
-      data:  { currentCount: { increment: 1 } },
+      data: { currentCount: { increment: 1 } },
     })
 
     // 6e. Mark registration request APPROVED
     await tx.registrationRequest.update({
       where: { id: registrationRequestId },
       data: {
-        status:     'APPROVED',
+        status: 'APPROVED',
         reviewedBy: adminUserId,
         reviewedAt: new Date(),
       },
@@ -308,17 +317,17 @@ export async function approveRegistrationService(
   // 7. Audit log — failure must never break approval
   await safeLog('REGISTRATION_APPROVED', {
     registrationRequestId,
-    userId:    txResult.newUser.id,
+    userId: txResult.newUser.id,
     studentId: txResult.newStudent.id,
-    username:  request.username,
-    batchId:   request.batchId,
+    username: request.username,
+    batchId: request.batchId,
   }, adminUserId)
 
   return {
     registrationRequestId,
-    userId:    txResult.newUser.id,
+    userId: txResult.newUser.id,
     studentId: txResult.newStudent.id,
-    username:  request.username,
+    username: request.username,
   }
 }
 
@@ -332,7 +341,7 @@ export async function rejectRegistrationService(
 
   // 1. Fetch registration request
   const request = await prisma.registrationRequest.findUnique({
-    where:  { id: registrationRequestId },
+    where: { id: registrationRequestId },
     select: { id: true, status: true, username: true },
   })
 
@@ -352,9 +361,9 @@ export async function rejectRegistrationService(
   await prisma.registrationRequest.update({
     where: { id: registrationRequestId },
     data: {
-      status:          'REJECTED',
-      reviewedBy:      adminUserId,
-      reviewedAt:      new Date(),
+      status: 'REJECTED',
+      reviewedBy: adminUserId,
+      reviewedAt: new Date(),
       rejectionReason: rejectionReason.trim(),
     },
   })
@@ -362,7 +371,7 @@ export async function rejectRegistrationService(
   // 4. Audit log — failure must never break rejection
   await safeLog('REGISTRATION_REJECTED', {
     registrationRequestId,
-    username:        request.username,
+    username: request.username,
     rejectionReason,
   }, adminUserId)
 
@@ -386,14 +395,14 @@ export async function listRegistrationsService(
     prisma.registrationRequest.findMany({
       where,
       select: {
-        id:              true,
-        username:        true,
-        fullName:        true,
-        gender:          true,
-        phone:           true,
-        status:          true,
+        id: true,
+        username: true,
+        fullName: true,
+        gender: true,
+        phone: true,
+        status: true,
         rejectionReason: true,
-        createdAt:       true,
+        createdAt: true,
         sport: { select: { name: true } },
         batch: { select: { name: true } },
       },

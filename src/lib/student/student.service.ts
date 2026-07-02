@@ -7,12 +7,14 @@
 import { prisma } from '@/lib/prisma'
 import { logger } from '@/lib/logger'
 import { AppError, Errors } from '@/lib/errors'
+import { hashPassword } from '@/lib/auth/password'
 import type {
   ListStudentsInput,
   UpdateStudentInput,
   StudentStatusInput,
   BatchTransferInput,
 } from '@/lib/validators/student'
+import type { ResetPasswordInput } from '@/lib/validators/password'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -82,6 +84,10 @@ export interface ListStudentsResult {
     total:      number
     totalPages: number
   }
+}
+
+export interface ResetStudentPasswordResult {
+  studentId: number
 }
 
 // ── listStudentsService ───────────────────────────────────────────────────────
@@ -359,6 +365,47 @@ export async function updateStudentStatusService(
   await safeLog(action, { studentId, status: input.status }, adminUserId)
 
   return { studentId, status: input.status }
+}
+
+// ── resetStudentPasswordService ───────────────────────────────────────────────
+// Admin-only. Sets a new password for an existing student.
+// The old password is never read, returned, or logged — only the new hash
+// is ever persisted. Mirrors resetCoachPasswordService exactly.
+//
+// Session note: this architecture is JWT-only (no session table — see
+// auth.service.ts). Resetting the password hash here affects future logins
+// only. It does NOT invalidate any already-issued access token (valid until
+// its 15-minute expiry) or refresh token (valid until its 7-day expiry),
+// since refreshService only re-checks User.status, not passwordHash. If
+// immediate session invalidation on password reset is required later, it
+// would need either a session/token-denylist table or a passwordChangedAt
+// timestamp checked during refresh — out of scope for this batch.
+
+export async function resetStudentPasswordService(
+  studentId: number,
+  input: ResetPasswordInput,
+  adminUserId: number
+): Promise<ResetStudentPasswordResult> {
+
+  const student = await prisma.student.findUnique({
+    where:  { id: studentId },
+    select: { id: true, userId: true },
+  })
+
+  if (!student) {
+    throw Errors.NOT_FOUND('Student')
+  }
+
+  const passwordHash = await hashPassword(input.password)
+
+  await prisma.user.update({
+    where: { id: student.userId },
+    data:  { passwordHash },
+  })
+
+  await safeLog('STUDENT_PASSWORD_RESET', { studentId }, adminUserId)
+
+  return { studentId }
 }
 
 // ── transferStudentBatchService ───────────────────────────────────────────────

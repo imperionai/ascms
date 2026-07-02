@@ -4,6 +4,7 @@
 
 import { z } from 'zod'
 import { paginationSchema } from '@/lib/validators/common'
+import { passwordSchema } from '@/lib/validators/password'
 
 // ── List Coaches Schema ───────────────────────────────────────────────────────
 
@@ -22,7 +23,8 @@ export type ListCoachesInput = z.infer<typeof listCoachesSchema>
 
 // ── Create Coach Schema ───────────────────────────────────────────────────────
 // username normalized to lowercase + trim before storage.
-// Initial password generated from phone at service layer — not accepted here.
+// password is admin-set at creation time — see src/lib/validators/password.ts
+// for the shared length policy (8–100 chars, no complexity requirements).
 
 export const createCoachSchema = z.object({
   fullName: z
@@ -34,6 +36,8 @@ export const createCoachSchema = z.object({
   phone: z
     .string()
     .regex(/^[6-9]\d{9}$/, 'Phone must be a valid 10-digit Indian mobile number'),
+
+  password: passwordSchema,
 
   username: z
     .string()

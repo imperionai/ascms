@@ -5,6 +5,7 @@
 
 import { z } from 'zod'
 import { paginationSchema } from '@/lib/validators/common'
+import { passwordSchema } from '@/lib/validators/password'
 
 export const registrationRequestSchema = z.object({
 
@@ -43,6 +44,8 @@ export const registrationRequestSchema = z.object({
     .number({ error: 'Batch must be a valid ID' })
     .int()
     .positive('Batch must be a valid ID'),
+
+  password: passwordSchema,
 
   // ── Optional ─────────────────────────────────────────────────────────────
 

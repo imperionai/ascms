@@ -16,6 +16,7 @@ import type {
   UpdateCoachInput,
   CoachStatusInput,
 } from '@/lib/validators/coach'
+import type { ResetPasswordInput } from '@/lib/validators/password'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -74,6 +75,10 @@ export interface CreateCoachResult {
   id:       number
   userId:   number
   username: string
+}
+
+export interface ResetCoachPasswordResult {
+  coachId: number
 }
 
 export interface CoachStudentsResult {
@@ -231,7 +236,8 @@ export async function getCoachService(
 
 // ── createCoachService ────────────────────────────────────────────────────────
 // Creates User (role=COACH, status=ACTIVE) and Coach in one transaction.
-// Initial password = phone number hashed with hashPassword().
+// Initial password = admin-supplied password (createCoachSchema.password),
+// hashed immediately with hashPassword(). Never derived from phone.
 // Username checked against users table only — no registration requests check.
 
 export async function createCoachService(
@@ -255,8 +261,8 @@ export async function createCoachService(
     )
   }
 
-  // 2. Hash initial password — phone number
-  const passwordHash = await hashPassword(input.phone)
+  // 2. Hash the admin-supplied initial password
+  const passwordHash = await hashPassword(input.password)
 
   // 3. Create User + Coach in single interactive transaction
   const result = await prisma.$transaction(async (tx) => {
@@ -410,6 +416,49 @@ export async function updateCoachStatusService(
 
   return { coachId, status: input.status }
 }
+
+
+// ── resetCoachPasswordService ─────────────────────────────────────────────────
+// Admin-only. Sets a new password for an existing coach.
+// The old password is never read, returned, or logged — only the new hash
+// is ever persisted.
+//
+// Session note: this architecture is JWT-only (no session table — see
+// auth.service.ts). Resetting the password hash here affects future logins
+// only. It does NOT invalidate any already-issued access token (valid until
+// its 15-minute expiry) or refresh token (valid until its 7-day expiry),
+// since refreshService only re-checks User.status, not passwordHash. If
+// immediate session invalidation on password reset is required later, it
+// would need either a session/token-denylist table or a passwordChangedAt
+// timestamp checked during refresh — out of scope for this batch.
+
+export async function resetCoachPasswordService(
+  coachId: number,
+  input: ResetPasswordInput,
+  adminUserId: number
+): Promise<ResetCoachPasswordResult> {
+
+  const coach = await prisma.coach.findUnique({
+    where:  { id: coachId },
+    select: { id: true, userId: true },
+  })
+
+  if (!coach) {
+    throw Errors.NOT_FOUND('Coach')
+  }
+
+  const passwordHash = await hashPassword(input.password)
+
+  await prisma.user.update({
+    where: { id: coach.userId },
+    data:  { passwordHash },
+  })
+
+  await safeLog('COACH_PASSWORD_RESET', { coachId }, adminUserId)
+
+  return { coachId }
+}
+
 
 // ── getCoachStudentsService ───────────────────────────────────────────────────
 // Coach-facing — resolves coach from User.id (x-user-id set by middleware).

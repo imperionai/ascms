@@ -280,6 +280,7 @@ model RegistrationRequest {
   address         String?
   guardianName    String?
   guardianPhone   String?
+  passwordHash    String
   status          RegistrationStatus @default(PENDING)
   reviewedBy      Int?
   reviewedAt      DateTime?
