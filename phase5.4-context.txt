@@ -1,0 +1,5229 @@
+==================== COACH SERVICE ====================
+// src/lib/coach/coach.service.ts
+// Coach management business logic — called by route handlers only.
+// No HTTP concerns (no NextRequest / NextResponse).
+// Uses AppError + Errors factory pattern — no CoachServiceError class.
+// logger.admin() used for all coach management audit events.
+// Services return raw Prisma types — route handlers handle serialization.
+
+import { Prisma } from '@prisma/client'
+import { prisma } from '@/lib/prisma'
+import { logger } from '@/lib/logger'
+import { AppError, Errors } from '@/lib/errors'
+import { hashPassword } from '@/lib/auth/password'
+import type {
+  ListCoachesInput,
+  CreateCoachInput,
+  UpdateCoachInput,
+  CoachStatusInput,
+} from '@/lib/validators/coach'
+import type { ResetPasswordInput } from '@/lib/validators/password'
+
+// ── Types ─────────────────────────────────────────────────────────────────────
+
+export interface CoachSummary {
+  id:               number
+  fullName:         string
+  phone:            string
+  specialization:   string | null
+  joiningDate:      Date
+  user: {
+    id:       number
+    username: string
+    status:   string
+  }
+  activeBatchCount: number
+}
+
+export interface CoachDetail {
+  id:             number
+  fullName:       string
+  phone:          string
+  specialization: string | null
+  joiningDate:    Date
+  createdAt:      Date
+  updatedAt:      Date
+  user: {
+    id:       number
+    username: string
+    status:   string
+  }
+  batches: {
+    id:         number
+    name:       string
+    schedule:   string
+    monthlyFee: Prisma.Decimal
+    isActive:   boolean
+    createdAt:  Date
+    sport: {
+      id:   number
+      name: string
+    }
+  }[]
+}
+
+export interface ListCoachesResult {
+  coaches:    CoachSummary[]
+  pagination: {
+    page:       number
+    limit:      number
+    total:      number
+    totalPages: number
+  }
+}
+
+export interface CreateCoachResult {
+  id:       number
+  userId:   number
+  username: string
+}
+
+export interface ResetCoachPasswordResult {
+  coachId: number
+}
+
+export interface CoachStudentsResult {
+  students: {
+    id:          number
+    fullName:    string
+    gender:      string
+    phone:       string
+    joiningDate: Date
+    user: {
+      username: string
+      status:   string
+    }
+    batch: {
+      id:   number
+      name: string
+    }
+    sport: {
+      id:   number
+      name: string
+    }
+  }[]
+}
+
+// ── listCoachesService ────────────────────────────────────────────────────────
+
+export async function listCoachesService(
+  input: ListCoachesInput
+): Promise<ListCoachesResult> {
+
+  const { page, limit, status, search } = input
+  const skip = (page - 1) * limit
+
+  const where: Record<string, unknown> = {}
+
+  if (status) {
+    where.user = { status }
+  }
+
+  if (search) {
+    const searchFilter = {
+      OR: [
+        { fullName: { contains: search, mode: 'insensitive' } },
+        { phone:    { contains: search } },
+        { user:     { username: { contains: search, mode: 'insensitive' } } },
+      ],
+    }
+    if (status) {
+      where.AND = [
+        { user: { status } },
+        searchFilter,
+      ]
+      delete where.user
+    } else {
+      Object.assign(where, searchFilter)
+    }
+  }
+
+  const [coaches, total] = await prisma.$transaction([
+    prisma.coach.findMany({
+      where,
+      select: {
+        id:             true,
+        fullName:       true,
+        phone:          true,
+        specialization: true,
+        joiningDate:    true,
+        user: {
+          select: {
+            id:       true,
+            username: true,
+            status:   true,
+          },
+        },
+        batches: {
+          where:  { isActive: true },
+          select: { id: true },
+        },
+      },
+      orderBy: { fullName: 'asc' },
+      skip,
+      take: limit,
+    }),
+    prisma.coach.count({ where }),
+  ])
+
+  return {
+    coaches: coaches.map((coach) => ({
+      id:               coach.id,
+      fullName:         coach.fullName,
+      phone:            coach.phone,
+      specialization:   coach.specialization,
+      joiningDate:      coach.joiningDate,
+      user:             coach.user,
+      activeBatchCount: coach.batches.length,
+    })),
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: Math.ceil(total / limit),
+    },
+  }
+}
+
+// ── getCoachService ───────────────────────────────────────────────────────────
+
+export async function getCoachService(
+  coachId: number
+): Promise<CoachDetail> {
+
+  const coach = await prisma.coach.findUnique({
+    where:  { id: coachId },
+    select: {
+      id:             true,
+      fullName:       true,
+      phone:          true,
+      specialization: true,
+      joiningDate:    true,
+      createdAt:      true,
+      updatedAt:      true,
+      user: {
+        select: {
+          id:       true,
+          username: true,
+          status:   true,
+        },
+      },
+      batches: {
+        select: {
+          id:         true,
+          name:       true,
+          schedule:   true,
+          monthlyFee: true,
+          isActive:   true,
+          createdAt:  true,
+          sport: {
+            select: {
+              id:   true,
+              name: true,
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+      },
+    },
+  })
+
+  if (!coach) {
+    throw Errors.NOT_FOUND('Coach')
+  }
+
+  return coach
+}
+
+// ── createCoachService ────────────────────────────────────────────────────────
+// Creates User (role=COACH, status=ACTIVE) and Coach in one transaction.
+// Initial password = admin-supplied password (createCoachSchema.password),
+// hashed immediately with hashPassword(). Never derived from phone.
+// Username checked against users table only — no registration requests check.
+
+export async function createCoachService(
+  input: CreateCoachInput,
+  adminUserId: number
+): Promise<CreateCoachResult> {
+
+  const username = input.username
+
+  // 1. Check username availability
+  const existingUser = await prisma.user.findUnique({
+    where:  { username },
+    select: { id: true },
+  })
+
+  if (existingUser) {
+    throw new AppError(
+      'This username is already taken',
+      409,
+      'ALREADY_EXISTS'
+    )
+  }
+
+  // 2. Hash the admin-supplied initial password
+  const passwordHash = await hashPassword(input.password)
+
+  // 3. Create User + Coach in single interactive transaction
+  const result = await prisma.$transaction(async (tx) => {
+
+    const newUser = await tx.user.create({
+      data: {
+        username,
+        passwordHash,
+        role:   'COACH',
+        status: 'ACTIVE',
+        email:  null,
+      },
+      select: { id: true, username: true },
+    })
+
+    const newCoach = await tx.coach.create({
+      data: {
+        userId:         newUser.id,
+        fullName:       input.fullName.trim(),
+        phone:          input.phone,
+        specialization: input.specialization?.trim() ?? null,
+      },
+      select: { id: true },
+    })
+
+    return { newUser, newCoach }
+  })
+
+  await safeLog('COACH_CREATED', {
+    coachId:  result.newCoach.id,
+    userId:   result.newUser.id,
+    username,
+  }, adminUserId)
+
+  return {
+    id:       result.newCoach.id,
+    userId:   result.newUser.id,
+    username: result.newUser.username,
+  }
+}
+
+// ── updateCoachService ────────────────────────────────────────────────────────
+// Updatable: fullName, phone, specialization
+// Locked:    username, userId, joiningDate
+
+export async function updateCoachService(
+  coachId: number,
+  input: UpdateCoachInput,
+  adminUserId: number
+): Promise<CoachDetail> {
+
+  const existing = await prisma.coach.findUnique({
+    where:  { id: coachId },
+    select: { id: true },
+  })
+
+  if (!existing) {
+    throw Errors.NOT_FOUND('Coach')
+  }
+
+  const updated = await prisma.coach.update({
+    where: { id: coachId },
+    data: {
+      ...(input.fullName       !== undefined && { fullName:       input.fullName.trim() }),
+      ...(input.phone          !== undefined && { phone:          input.phone }),
+      ...(input.specialization !== undefined && { specialization: input.specialization?.trim() ?? null }),
+    },
+    select: {
+      id:             true,
+      fullName:       true,
+      phone:          true,
+      specialization: true,
+      joiningDate:    true,
+      createdAt:      true,
+      updatedAt:      true,
+      user: {
+        select: {
+          id:       true,
+          username: true,
+          status:   true,
+        },
+      },
+      batches: {
+        select: {
+          id:         true,
+          name:       true,
+          schedule:   true,
+          monthlyFee: true,
+          isActive:   true,
+          createdAt:  true,
+          sport: {
+            select: {
+              id:   true,
+              name: true,
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+      },
+    },
+  })
+
+  await safeLog('COACH_UPDATED', {
+    coachId,
+    updatedFields: Object.keys(input),
+  }, adminUserId)
+
+  return updated
+}
+
+// ── updateCoachStatusService ──────────────────────────────────────────────────
+// Updates User.status only — does NOT unassign batches.
+
+export async function updateCoachStatusService(
+  coachId: number,
+  input: CoachStatusInput,
+  adminUserId: number
+): Promise<{ coachId: number; status: string }> {
+
+  const coach = await prisma.coach.findUnique({
+    where:  { id: coachId },
+    select: {
+      id:     true,
+      userId: true,
+      user:   { select: { status: true } },
+    },
+  })
+
+  if (!coach) {
+    throw Errors.NOT_FOUND('Coach')
+  }
+
+  if (coach.user.status === input.status) {
+    throw new AppError(
+      `Coach is already ${input.status.toLowerCase()}`,
+      409,
+      'ALREADY_EXISTS'
+    )
+  }
+
+  await prisma.user.update({
+    where: { id: coach.userId },
+    data:  { status: input.status },
+  })
+
+  const action = input.status === 'ACTIVE'
+    ? 'COACH_REACTIVATED'
+    : 'COACH_DEACTIVATED'
+
+  await safeLog(action, { coachId, status: input.status }, adminUserId)
+
+  return { coachId, status: input.status }
+}
+
+
+// ── resetCoachPasswordService ─────────────────────────────────────────────────
+// Admin-only. Sets a new password for an existing coach.
+// The old password is never read, returned, or logged — only the new hash
+// is ever persisted.
+//
+// Session note: this architecture is JWT-only (no session table — see
+// auth.service.ts). Resetting the password hash here affects future logins
+// only. It does NOT invalidate any already-issued access token (valid until
+// its 15-minute expiry) or refresh token (valid until its 7-day expiry),
+// since refreshService only re-checks User.status, not passwordHash. If
+// immediate session invalidation on password reset is required later, it
+// would need either a session/token-denylist table or a passwordChangedAt
+// timestamp checked during refresh — out of scope for this batch.
+
+export async function resetCoachPasswordService(
+  coachId: number,
+  input: ResetPasswordInput,
+  adminUserId: number
+): Promise<ResetCoachPasswordResult> {
+
+  const coach = await prisma.coach.findUnique({
+    where:  { id: coachId },
+    select: { id: true, userId: true },
+  })
+
+  if (!coach) {
+    throw Errors.NOT_FOUND('Coach')
+  }
+
+  const passwordHash = await hashPassword(input.password)
+
+  await prisma.user.update({
+    where: { id: coach.userId },
+    data:  { passwordHash },
+  })
+
+  await safeLog('COACH_PASSWORD_RESET', { coachId }, adminUserId)
+
+  return { coachId }
+}
+
+
+// ── getCoachStudentsService ───────────────────────────────────────────────────
+// Coach-facing — resolves coach from User.id (x-user-id set by middleware).
+// Returns active students across all of the coach's active batches.
+
+export async function getCoachStudentsService(
+  userId: number
+): Promise<CoachStudentsResult> {
+
+  // 1. Resolve coach from userId
+  const coach = await prisma.coach.findUnique({
+    where:  { userId },
+    select: { id: true },
+  })
+
+  if (!coach) {
+    throw Errors.NOT_FOUND('Coach')
+  }
+
+  // 2. Fetch active StudentBatches across coach's active batches
+  const studentBatches = await prisma.studentBatch.findMany({
+    where: {
+      isActive: true,
+      batch: {
+        coachId:  coach.id,
+        isActive: true,
+      },
+    },
+    select: {
+      student: {
+        select: {
+          id:          true,
+          fullName:    true,
+          gender:      true,
+          phone:       true,
+          joiningDate: true,
+          user: {
+            select: {
+              username: true,
+              status:   true,
+            },
+          },
+        },
+      },
+      batch: {
+        select: {
+          id:   true,
+          name: true,
+          sport: {
+            select: {
+              id:   true,
+              name: true,
+            },
+          },
+        },
+      },
+    },
+    orderBy: { student: { fullName: 'asc' } },
+  })
+
+  return {
+    students: studentBatches.map((sb) => ({
+      id:          sb.student.id,
+      fullName:    sb.student.fullName,
+      gender:      sb.student.gender,
+      phone:       sb.student.phone,
+      joiningDate: sb.student.joiningDate,
+      user:        sb.student.user,
+      batch: {
+        id:   sb.batch.id,
+        name: sb.batch.name,
+      },
+      sport: {
+        id:   sb.batch.sport.id,
+        name: sb.batch.sport.name,
+      },
+    })),
+  }
+}
+
+// ── safeLog ───────────────────────────────────────────────────────────────────
+
+async function safeLog(
+  action: string,
+  details?: Record<string, unknown>,
+  userId?: number
+): Promise<void> {
+  try {
+    await logger.admin(action, details, userId)
+  } catch {
+    // Intentionally swallowed.
+  }
+}
+
+==================== COACH VALIDATORS ====================
+// src/lib/validators/coach.ts
+// Zod validation schemas for coach management.
+// Follows src/lib/validators/student.ts conventions exactly.
+
+import { z } from 'zod'
+import { paginationSchema } from '@/lib/validators/common'
+import { passwordSchema } from '@/lib/validators/password'
+
+// ── List Coaches Schema ───────────────────────────────────────────────────────
+
+export const listCoachesSchema = paginationSchema.extend({
+  status: z
+    .enum(['ACTIVE', 'INACTIVE', 'SUSPENDED'])
+    .optional(),
+  search: z
+    .string()
+    .max(100, 'Search term must not exceed 100 characters')
+    .trim()
+    .optional(),
+})
+
+export type ListCoachesInput = z.infer<typeof listCoachesSchema>
+
+// ── Create Coach Schema ───────────────────────────────────────────────────────
+// username normalized to lowercase + trim before storage.
+// password is admin-set at creation time — see src/lib/validators/password.ts
+// for the shared length policy (8–100 chars, no complexity requirements).
+
+export const createCoachSchema = z.object({
+  fullName: z
+    .string()
+    .trim()
+    .min(2,   'Full name must be at least 2 characters')
+    .max(100, 'Full name must not exceed 100 characters'),
+
+  phone: z
+    .string()
+    .regex(/^[6-9]\d{9}$/, 'Phone must be a valid 10-digit Indian mobile number'),
+
+  password: passwordSchema,
+
+  username: z
+    .string()
+    .min(3,  'Username must be at least 3 characters')
+    .max(50, 'Username must not exceed 50 characters')
+    .regex(
+      /^[a-zA-Z0-9_]+$/,
+      'Username can only contain letters, numbers, and underscores'
+    )
+    .transform((val) => val.toLowerCase().trim()),
+
+  specialization: z
+    .string()
+    .max(200, 'Specialization must not exceed 200 characters')
+    .trim()
+    .optional()
+    .nullable(),
+})
+
+export type CreateCoachInput = z.infer<typeof createCoachSchema>
+
+// ── Update Coach Schema ───────────────────────────────────────────────────────
+// username    → never updatable (locked at creation)
+// userId      → never updatable (system field)
+// joiningDate → never updatable (system field)
+
+export const updateCoachSchema = z.object({
+  fullName: z
+    .string()
+    .trim()
+    .min(2,   'Full name must be at least 2 characters')
+    .max(100, 'Full name must not exceed 100 characters')
+    .optional(),
+
+  phone: z
+    .string()
+    .regex(/^[6-9]\d{9}$/, 'Phone must be a valid 10-digit Indian mobile number')
+    .optional(),
+
+  specialization: z
+    .string()
+    .max(200, 'Specialization must not exceed 200 characters')
+    .trim()
+    .optional()
+    .nullable(),
+}).refine(
+  (data) => Object.keys(data).length > 0,
+  { message: 'At least one field must be provided for update' }
+)
+
+export type UpdateCoachInput = z.infer<typeof updateCoachSchema>
+
+// ── Coach Status Schema ───────────────────────────────────────────────────────
+// SUSPENDED intentionally excluded — cannot be set via API.
+// List filter allows SUSPENDED for viewing purposes only.
+
+export const coachStatusSchema = z.object({
+  status: z.enum(['ACTIVE', 'INACTIVE'], {
+    error: 'Status must be ACTIVE or INACTIVE',
+  }),
+})
+
+export type CoachStatusInput = z.infer<typeof coachStatusSchema>
+
+==================== COACH PASSWORD VALIDATOR ====================
+// src/lib/validators/password.ts
+// Canonical password policy — single source of truth for password length limits.
+// Reused by: registration.ts (student self-chosen password), coach.ts (admin-set
+// initial password), and both admin password-reset endpoints (student + coach).
+// Policy locked 2026-07-02: length only, no complexity requirements.
+
+import { z } from 'zod'
+
+// ── Canonical Length Constants ──────────────────────────────────────────────
+// Import these wherever a password length limit is needed — frontend validation,
+// tests, documentation — instead of hardcoding 8 / 100 again.
+
+export const PASSWORD_MIN_LENGTH = 8
+export const PASSWORD_MAX_LENGTH = 100
+
+// ── Shared Password Schema ──────────────────────────────────────────────────
+// No complexity requirements beyond length, per locked policy.
+
+export const passwordSchema = z
+  .string()
+  .min(PASSWORD_MIN_LENGTH, `Password must be at least ${PASSWORD_MIN_LENGTH} characters`)
+  .max(PASSWORD_MAX_LENGTH, `Password must not exceed ${PASSWORD_MAX_LENGTH} characters`)
+
+// ── Shared Reset Password Schema ────────────────────────────────────────────
+// Reused as-is by both the student and coach password-reset routes (Batches 4/5).
+// The two API endpoints stay separate — only the validation logic is shared.
+
+export const resetPasswordSchema = z.object({
+  password: passwordSchema,
+})
+
+export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>
+
+==================== COACH API ROUTES ====================
+// src/app/api/admin/coaches/route.ts
+// GET  /api/admin/coaches — paginated list of coaches with optional filters
+// POST /api/admin/coaches — create new coach
+// Admin only. Role enforcement handled by middleware.
+// No business logic here — all work is in coach.service.ts.
+
+import { NextRequest } from 'next/server'
+import { listCoachesSchema, createCoachSchema } from '@/lib/validators/coach'
+import {
+  listCoachesService,
+  createCoachService,
+} from '@/lib/coach/coach.service'
+import { handleApiError, AppError } from '@/lib/errors'
+import { successResponse, errorResponse, createdResponse } from '@/lib/response'
+
+export async function GET(request: NextRequest) {
+  try {
+    // 1. Parse query params
+    const { searchParams } = request.nextUrl
+    const query = {
+      page:   searchParams.get('page')   ?? undefined,
+      limit:  searchParams.get('limit')  ?? undefined,
+      status: searchParams.get('status') ?? undefined,
+      search: searchParams.get('search') ?? undefined,
+    }
+
+    // 2. Validate query params
+    const parsed = listCoachesSchema.safeParse(query)
+    if (!parsed.success) {
+      const message = parsed.error.issues[0]?.message ?? 'Invalid query parameters'
+      return errorResponse(message, 400)
+    }
+
+    // 3. Call service
+    const result = await listCoachesService(parsed.data)
+
+    // 4. Return response
+    return successResponse(
+      {
+        coaches:    result.coaches,
+        pagination: result.pagination,
+      },
+      'Coaches retrieved successfully'
+    )
+
+  } catch (error) {
+    return handleApiError(error)
+  }
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    // 1. Extract admin user ID — set by middleware after JWT verification
+    const adminUserIdHeader = request.headers.get('x-user-id')
+    const adminUserId = adminUserIdHeader ? parseInt(adminUserIdHeader, 10) : null
+
+    if (!adminUserId || isNaN(adminUserId)) {
+      throw new AppError('Unauthorized', 401, 'UNAUTHORIZED')
+    }
+
+    // 2. Parse body
+    let body: unknown
+    try {
+      body = await request.json()
+    } catch {
+      throw new AppError('Invalid JSON body', 400, 'VALIDATION_ERROR')
+    }
+
+    // 3. Validate body — username transformed to lowercase by schema
+    const parsed = createCoachSchema.safeParse(body)
+    if (!parsed.success) {
+      throw new AppError(
+        parsed.error.issues[0]?.message ?? 'Validation failed',
+        400,
+        'VALIDATION_ERROR'
+      )
+    }
+
+    // 4. Call service
+    //    — throws AppError (409) if username already taken
+    //    — creates User + Coach in single transaction
+    const result = await createCoachService(parsed.data, adminUserId)
+
+    // 5. Return 201 Created
+    return createdResponse(
+      {
+        id:       result.id,
+        userId:   result.userId,
+        username: result.username,
+      },
+      'Coach created successfully'
+    )
+
+  } catch (error) {
+    return handleApiError(error)
+  }
+}
+// src/app/api/admin/coaches/[id]/route.ts
+// GET /api/admin/coaches/[id] — complete coach profile
+// PUT /api/admin/coaches/[id] — update allowed coach fields
+// Admin only. Role enforcement handled by middleware.
+// No business logic here — all work is in coach.service.ts.
+
+import { NextRequest } from 'next/server'
+import { idParamSchema } from '@/lib/validators/common'
+import { updateCoachSchema } from '@/lib/validators/coach'
+import {
+  getCoachService,
+  updateCoachService,
+} from '@/lib/coach/coach.service'
+import { handleApiError, AppError } from '@/lib/errors'
+import { successResponse } from '@/lib/response'
+
+interface RouteParams {
+  params: Promise<{ id: string }>
+}
+
+// ── GET /api/admin/coaches/[id] ───────────────────────────────────────────────
+
+export async function GET(request: NextRequest, { params }: RouteParams) {
+  try {
+    // 1. Resolve and validate route param
+    const { id } = await params
+    const parsed = idParamSchema.safeParse({ id })
+    if (!parsed.success) {
+      throw new AppError(
+        parsed.error.issues[0]?.message ?? 'Invalid coach ID',
+        400,
+        'VALIDATION_ERROR'
+      )
+    }
+
+    const coachId = parsed.data.id
+
+    // 2. Call service — throws NOT_FOUND if coach does not exist
+    const coach = await getCoachService(coachId)
+
+    // 3. Return response — serialize Prisma.Decimal monthlyFee to string
+    return successResponse(
+      {
+        id:             coach.id,
+        fullName:       coach.fullName,
+        phone:          coach.phone,
+        specialization: coach.specialization,
+        joiningDate:    coach.joiningDate,
+        createdAt:      coach.createdAt,
+        updatedAt:      coach.updatedAt,
+        user:           coach.user,
+        batches: coach.batches.map((batch) => ({
+          id:         batch.id,
+          name:       batch.name,
+          schedule:   batch.schedule,
+          isActive:   batch.isActive,
+          monthlyFee: batch.monthlyFee.toString(),
+          sport:      batch.sport,
+        })),
+      },
+      'Coach retrieved successfully'
+    )
+
+  } catch (error) {
+    return handleApiError(error)
+  }
+}
+
+// ── PUT /api/admin/coaches/[id] ───────────────────────────────────────────────
+// Updatable fields: fullName, phone, specialization
+// Non-updatable fields (enforced at validator + service):
+//   username    — locked at creation
+//   role        — always COACH
+//   userId      — system field
+//   joiningDate — system field
+
+export async function PUT(request: NextRequest, { params }: RouteParams) {
+  try {
+    // 1. Resolve and validate route param
+    const { id } = await params
+    const parsed = idParamSchema.safeParse({ id })
+    if (!parsed.success) {
+      throw new AppError(
+        parsed.error.issues[0]?.message ?? 'Invalid coach ID',
+        400,
+        'VALIDATION_ERROR'
+      )
+    }
+
+    const coachId = parsed.data.id
+
+    // 2. Extract admin user ID — set by middleware after JWT verification
+    const adminUserIdHeader = request.headers.get('x-user-id')
+    const adminUserId = adminUserIdHeader ? parseInt(adminUserIdHeader, 10) : null
+
+    if (!adminUserId || isNaN(adminUserId)) {
+      throw new AppError('Unauthorized', 401, 'UNAUTHORIZED')
+    }
+
+    // 3. Parse body
+    let body: unknown
+    try {
+      body = await request.json()
+    } catch {
+      throw new AppError('Invalid JSON body', 400, 'VALIDATION_ERROR')
+    }
+
+    // 4. Validate body — only allowed fields pass through
+    const bodyParsed = updateCoachSchema.safeParse(body)
+    if (!bodyParsed.success) {
+      throw new AppError(
+        bodyParsed.error.issues[0]?.message ?? 'Validation failed',
+        400,
+        'VALIDATION_ERROR'
+      )
+    }
+
+    // 5. Call service
+    const updated = await updateCoachService(coachId, bodyParsed.data, adminUserId)
+
+    // 6. Return response — serialize Prisma.Decimal monthlyFee to string
+    return successResponse(
+      {
+        id:             updated.id,
+        fullName:       updated.fullName,
+        phone:          updated.phone,
+        specialization: updated.specialization,
+        joiningDate:    updated.joiningDate,
+        createdAt:      updated.createdAt,
+        updatedAt:      updated.updatedAt,
+        user:           updated.user,
+        batches: updated.batches.map((batch) => ({
+          id:         batch.id,
+          name:       batch.name,
+          schedule:   batch.schedule,
+          isActive:   batch.isActive,
+          monthlyFee: batch.monthlyFee.toString(),
+          sport:      batch.sport,
+        })),
+      },
+      'Coach updated successfully'
+    )
+
+  } catch (error) {
+    return handleApiError(error)
+  }
+}
+// src/app/api/admin/coaches/[id]/status/route.ts
+// PATCH /api/admin/coaches/[id]/status
+// Admin only — deactivates or reactivates a coach.
+// Role enforcement handled by middleware (ROLE_ROUTES '/api/admin' → ['ADMIN']).
+//
+// Deactivate: sets User.status = INACTIVE only.
+// Reactivate: sets User.status = ACTIVE only.
+// Does NOT modify Batch.coachId, Batch.isActive, StudentBatch, or Batch.currentCount.
+// No business logic here — all work is in coach.service.ts.
+
+import { NextRequest } from 'next/server'
+import { idParamSchema } from '@/lib/validators/common'
+import { coachStatusSchema } from '@/lib/validators/coach'
+import { updateCoachStatusService } from '@/lib/coach/coach.service'
+import { handleApiError, AppError } from '@/lib/errors'
+import { successResponse } from '@/lib/response'
+
+interface RouteParams {
+  params: Promise<{ id: string }>
+}
+
+export async function PATCH(request: NextRequest, { params }: RouteParams) {
+  try {
+    // 1. Resolve and validate route param
+    const { id } = await params
+    const parsed = idParamSchema.safeParse({ id })
+    if (!parsed.success) {
+      throw new AppError(
+        parsed.error.issues[0]?.message ?? 'Invalid coach ID',
+        400,
+        'VALIDATION_ERROR'
+      )
+    }
+
+    const coachId = parsed.data.id
+
+    // 2. Extract admin user ID — set by middleware after JWT verification
+    const adminUserIdHeader = request.headers.get('x-user-id')
+    const adminUserId = adminUserIdHeader ? parseInt(adminUserIdHeader, 10) : null
+
+    if (!adminUserId || isNaN(adminUserId)) {
+      throw new AppError('Unauthorized', 401, 'UNAUTHORIZED')
+    }
+
+    // 3. Parse body
+    let body: unknown
+    try {
+      body = await request.json()
+    } catch {
+      throw new AppError('Invalid JSON body', 400, 'VALIDATION_ERROR')
+    }
+
+    // 4. Validate body — only ACTIVE or INACTIVE allowed
+    //    SUSPENDED intentionally excluded from coachStatusSchema
+    const bodyParsed = coachStatusSchema.safeParse(body)
+    if (!bodyParsed.success) {
+      throw new AppError(
+        bodyParsed.error.issues[0]?.message ?? 'Validation failed',
+        400,
+        'VALIDATION_ERROR'
+      )
+    }
+
+    // 5. Call service
+    //    — throws NOT_FOUND (404) if coach does not exist
+    //    — throws AppError (409) if already in requested status
+    const result = await updateCoachStatusService(
+      coachId,
+      bodyParsed.data,
+      adminUserId
+    )
+
+    // 6. Return success
+    const message = bodyParsed.data.status === 'ACTIVE'
+      ? 'Coach reactivated successfully'
+      : 'Coach deactivated successfully'
+
+    return successResponse(
+      {
+        coachId: result.coachId,
+        status:  result.status,
+      },
+      message
+    )
+
+  } catch (error) {
+    return handleApiError(error)
+  }
+}
+// src/app/api/admin/coaches/[id]/password/route.ts
+// PATCH /api/admin/coaches/[id]/password
+// Admin only — sets a new password for an existing coach.
+// Role enforcement handled by middleware (ROLE_ROUTES '/api/admin' → ['ADMIN']).
+// The password is never returned in any response, on success or failure.
+// No business logic here — all work is in coach.service.ts.
+
+import { NextRequest } from 'next/server'
+import { idParamSchema } from '@/lib/validators/common'
+import { resetPasswordSchema } from '@/lib/validators/password'
+import { resetCoachPasswordService } from '@/lib/coach/coach.service'
+import { handleApiError, AppError } from '@/lib/errors'
+import { successResponse } from '@/lib/response'
+
+interface RouteParams {
+  params: Promise<{ id: string }>
+}
+
+export async function PATCH(request: NextRequest, { params }: RouteParams) {
+  try {
+    // 1. Resolve and validate route param
+    const { id } = await params
+    const parsed = idParamSchema.safeParse({ id })
+    if (!parsed.success) {
+      throw new AppError(
+        parsed.error.issues[0]?.message ?? 'Invalid coach ID',
+        400,
+        'VALIDATION_ERROR'
+      )
+    }
+
+    const coachId = parsed.data.id
+
+    // 2. Extract admin user ID — set by middleware after JWT verification
+    const adminUserIdHeader = request.headers.get('x-user-id')
+    const adminUserId = adminUserIdHeader ? parseInt(adminUserIdHeader, 10) : null
+
+    if (!adminUserId || isNaN(adminUserId)) {
+      throw new AppError('Unauthorized', 401, 'UNAUTHORIZED')
+    }
+
+    // 3. Parse body
+    let body: unknown
+    try {
+      body = await request.json()
+    } catch {
+      throw new AppError('Invalid JSON body', 400, 'VALIDATION_ERROR')
+    }
+
+    // 4. Validate body — shared resetPasswordSchema (8-100 chars, no complexity)
+    const bodyParsed = resetPasswordSchema.safeParse(body)
+    if (!bodyParsed.success) {
+      throw new AppError(
+        bodyParsed.error.issues[0]?.message ?? 'Validation failed',
+        400,
+        'VALIDATION_ERROR'
+      )
+    }
+
+    // 5. Call service
+    //    — throws NOT_FOUND (404) if coach does not exist
+    //    — never returns the password, old or new
+    const result = await resetCoachPasswordService(
+      coachId,
+      bodyParsed.data,
+      adminUserId
+    )
+
+    // 6. Return success — no password in response
+    return successResponse(
+      { coachId: result.coachId },
+      'Coach password reset successfully'
+    )
+
+  } catch (error) {
+    return handleApiError(error)
+  }
+}
+
+==================== PRISMA SCHEMA ====================
+// prisma/schema.prisma
+// ASCMS Architecture v1.2 — 13 Tables
+// DO NOT MODIFY without going through FINAL_REQUIREMENTS_v1.1.md change process
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ──────────────────────────────────────────────────────────────────
+
+enum UserRole {
+  ADMIN
+  COACH
+  STUDENT
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+}
+
+enum PaymentMethod {
+  ONLINE
+  OFFLINE
+}
+
+enum PaymentStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REFUNDED
+}
+
+enum FeeStatus {
+  PENDING
+  PAID
+  OVERDUE
+  WAIVED
+}
+
+enum RegistrationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum Gender {
+  MALE
+  FEMALE
+}
+
+enum LogCategory {
+  AUTH
+  PAYMENT
+  REGISTRATION
+  ADMIN
+  SYSTEM
+  ERROR
+}
+
+// ─── Tables ─────────────────────────────────────────────────────────────────
+
+model User {
+  id           Int        @id @default(autoincrement())
+  username     String     @unique
+  email        String?    @unique
+  passwordHash String
+  role         UserRole
+  status       UserStatus @default(ACTIVE)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  student Student?
+  coach   Coach?
+  logs    Log[]
+
+  @@map("users")
+}
+
+model Student {
+  id            Int      @id @default(autoincrement())
+  userId        Int      @unique
+  fullName      String
+  gender        Gender
+  phone         String
+  guardianName  String?
+  guardianPhone String?
+  address       String?
+  joiningDate   DateTime @default(now())
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  user           User           @relation(fields: [userId], references: [id])
+  studentBatches StudentBatch[]
+  feeRecords     FeeRecord[]
+  performances   Performance[]
+
+  @@map("students")
+}
+
+model Coach {
+  id             Int      @id @default(autoincrement())
+  userId         Int      @unique
+  fullName       String
+  phone          String
+  specialization String?
+  joiningDate    DateTime @default(now())
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user    User    @relation(fields: [userId], references: [id])
+  batches Batch[]
+
+  @@map("coaches")
+}
+
+model Sport {
+  id          Int      @id @default(autoincrement())
+  name        String   @unique
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  batches              Batch[]
+  registrationRequests RegistrationRequest[]
+
+  @@map("sports")
+}
+
+model Batch {
+  id           Int      @id @default(autoincrement())
+  name         String
+  sportId      Int
+  coachId      Int
+  schedule     String
+  maxCapacity  Int
+  currentCount Int      @default(0)
+  monthlyFee   Decimal  @db.Decimal(10, 2)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  sport                Sport                 @relation(fields: [sportId], references: [id])
+  coach                Coach                 @relation(fields: [coachId], references: [id])
+  studentBatches       StudentBatch[]
+  registrationRequests RegistrationRequest[]
+
+  @@map("batches")
+}
+
+model StudentBatch {
+  id        Int       @id @default(autoincrement())
+  studentId Int
+  batchId   Int
+  joinedAt  DateTime  @default(now())
+  leftAt    DateTime?
+  isActive  Boolean   @default(true)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  student Student @relation(fields: [studentId], references: [id])
+  batch   Batch   @relation(fields: [batchId], references: [id])
+
+  @@unique([studentId, batchId])
+  @@map("student_batches")
+}
+
+model FeeRecord {
+  id        Int       @id @default(autoincrement())
+  studentId Int
+  month     Int
+  year      Int
+  amount    Decimal   @db.Decimal(10, 2)
+  dueDate   DateTime
+  status    FeeStatus @default(PENDING)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  student  Student   @relation(fields: [studentId], references: [id])
+  payments Payment[]
+
+  @@unique([studentId, month, year])
+  @@map("fee_records")
+}
+
+model Payment {
+  id                Int           @id @default(autoincrement())
+  feeRecordId       Int
+  method            PaymentMethod
+  status            PaymentStatus @default(PENDING)
+  amount            Decimal       @db.Decimal(10, 2)
+  razorpayOrderId   String?
+  razorpayPaymentId String?
+  razorpaySignature String?
+  paidAt            DateTime?
+  notes             String?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  feeRecord FeeRecord @relation(fields: [feeRecordId], references: [id])
+  receipt   Receipt?
+
+  @@map("payments")
+}
+
+model Receipt {
+  id            Int       @id @default(autoincrement())
+  paymentId     Int       @unique
+  receiptNumber String    @unique
+  year          Int
+  sequence      Int
+  pdfUrl        String?
+  whatsappSent  Boolean   @default(false)
+  whatsappSentAt DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  payment Payment @relation(fields: [paymentId], references: [id])
+
+  @@unique([year, sequence])
+  @@map("receipts")
+}
+
+model Performance {
+  id         Int      @id @default(autoincrement())
+  studentId  Int
+  date       DateTime
+  metric     String
+  value      String
+  notes      String?
+  recordedBy Int
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  student Student @relation(fields: [studentId], references: [id])
+
+  @@map("performances")
+}
+
+model Log {
+  id        Int         @id @default(autoincrement())
+  userId    Int?
+  category  LogCategory
+  action    String
+  details   Json?
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime    @default(now())
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@map("logs")
+}
+
+model Setting {
+  id          Int      @id @default(autoincrement())
+  key         String   @unique
+  value       String
+  description String?
+  updatedAt   DateTime @updatedAt
+
+  @@map("settings")
+}
+
+model RegistrationRequest {
+  id              Int                @id @default(autoincrement())
+  username        String
+  sportId         Int
+  batchId         Int
+  fullName        String
+  gender          Gender
+  phone           String
+  address         String?
+  guardianName    String?
+  guardianPhone   String?
+  passwordHash    String
+  status          RegistrationStatus @default(PENDING)
+  reviewedBy      Int?
+  reviewedAt      DateTime?
+  rejectionReason String?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  sport Sport @relation(fields: [sportId], references: [id])
+  batch Batch @relation(fields: [batchId], references: [id])
+
+  @@map("registration_requests")
+}
+
+==================== FRONTEND API ====================
+
+===== auth.ts =====
+import { get, post } from './request';
+import type { LoginCredentials, LoginResponse, MeResponse, RefreshResponse } from '@/frontend/types/auth';
+
+/**
+ * POST /api/auth/login
+ * Backend lowercases the username — we mirror that client-side before
+ * sending so what the user sees in the field matches what is stored.
+ */
+export async function loginApi(credentials: LoginCredentials): Promise<LoginResponse> {
+  return post<LoginResponse>('/auth/login', {
+    username: credentials.username.toLowerCase().trim(),
+    password: credentials.password,
+  });
+}
+
+/**
+ * POST /api/auth/logout
+ * Backend clears the HttpOnly refresh cookie.
+ */
+export async function logoutApi(): Promise<void> {
+  await post<void>('/auth/logout');
+}
+
+/**
+ * POST /api/auth/refresh
+ * Uses the HttpOnly cookie (sent automatically via withCredentials).
+ * Returns a new access token.
+ * Note: this is also called internally by the interceptor via fetch()
+ * to avoid interceptor re-entrancy — this export is for direct usage.
+ */
+export async function refreshApi(): Promise<RefreshResponse> {
+  return post<RefreshResponse>('/auth/refresh');
+}
+
+/**
+ * GET /api/auth/me
+ * Returns the currently authenticated user's profile.
+ */
+export async function meApi(): Promise<MeResponse> {
+  return get<MeResponse>('/auth/me');
+}
+
+===== batch.ts =====
+// src/frontend/api/batch.ts
+//
+// Minimal API layer scoped ONLY to populating the Transfer Batch dropdown
+// in Student Management. Not a full Batch Management API layer — that
+// arrives in Phase 5.4. Fetches a generous page and filters client-side
+// (see useBatchOptions) rather than relying on the isActive query param,
+// since listBatchesSchema's exact coercion behavior for that param hasn't
+// been reviewed and guessing it wrong risks silently requesting the wrong
+// batches (z.coerce.boolean() on query strings is a known footgun —
+// any non-empty string, including "false", coerces to true).
+
+import { get } from './request';
+import type { BatchOptionsResult } from '@/frontend/types/batch';
+
+const TRANSFER_DROPDOWN_LIMIT = 100;
+
+export async function listBatchOptions(): Promise<BatchOptionsResult> {
+  return get<BatchOptionsResult>('/admin/batches', {
+    params: { limit: TRANSFER_DROPDOWN_LIMIT },
+  });
+}
+
+===== client.ts =====
+import axios from 'axios';
+
+/**
+ * Single Axios instance used across the entire application.
+ *
+ * - baseURL is relative so requests always go to the same Next.js origin.
+ * - withCredentials ensures the HttpOnly refresh cookie is sent on
+ *   every request, including the silent refresh call to /api/auth/refresh.
+ * - Interceptors are attached separately in interceptors.ts to keep
+ *   this file responsible for configuration only.
+ */
+const apiClient = axios.create({
+  baseURL: '/api',
+  withCredentials: true,
+  headers: {
+    'Content-Type': 'application/json',
+  },
+  timeout: 15000,
+});
+
+export default apiClient;
+
+===== interceptors.ts =====
+import { type AxiosError, type InternalAxiosRequestConfig } from 'axios';
+import apiClient from './client';
+import { getAccessToken, clearAccessToken, setAccessToken } from '../auth/storage';
+import { isUnauthorizedError } from '../utils/errors';
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+/** Extend Axios config to track whether we've already retried this request. */
+interface RetryableConfig extends InternalAxiosRequestConfig {
+  _retried?: boolean;
+}
+
+type PendingResolver = (token: string) => void;
+type PendingRejector = (err: unknown) => void;
+
+// ---------------------------------------------------------------------------
+// Refresh queue
+// Prevents multiple simultaneous token refresh calls. While one refresh is
+// in-flight all other 401s queue here and are resolved/rejected together.
+// ---------------------------------------------------------------------------
+
+let isRefreshing = false;
+let pendingQueue: Array<{ resolve: PendingResolver; reject: PendingRejector }> = [];
+
+function flushQueue(token: string) {
+  pendingQueue.forEach(({ resolve }) => resolve(token));
+  pendingQueue = [];
+}
+
+function rejectQueue(err: unknown) {
+  pendingQueue.forEach(({ reject }) => reject(err));
+  pendingQueue = [];
+}
+
+function queueRequest(): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    pendingQueue.push({ resolve, reject });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Silent refresh helper
+// Calls the backend refresh endpoint directly (bypasses interceptors to avoid
+// infinite loops). The HttpOnly refresh cookie is sent automatically.
+// ---------------------------------------------------------------------------
+
+async function silentRefresh(): Promise<string> {
+  // Use a plain fetch to avoid re-triggering these interceptors
+  const response = await fetch('/api/auth/refresh', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+  });
+
+  if (!response.ok) {
+    throw new Error('Refresh failed');
+  }
+
+  // Backend wraps every response in { success, message, data } — unwrap it.
+  const body = (await response.json()) as {
+    success: boolean;
+    message: string;
+    data?: { accessToken: string };
+  };
+
+  if (!body.success || !body.data?.accessToken) {
+    throw new Error('Refresh failed');
+  }
+
+  return body.data.accessToken;
+}
+
+// ---------------------------------------------------------------------------
+// Logout broadcast
+// Allows any component to react when the session is definitively expired.
+// ---------------------------------------------------------------------------
+
+export const AUTH_LOGOUT_EVENT = 'ascms:auth:logout' as const;
+
+function broadcastLogout() {
+  window.dispatchEvent(new Event(AUTH_LOGOUT_EVENT));
+}
+
+// ---------------------------------------------------------------------------
+// Request interceptor
+// Attaches the current access token as a Bearer header on every request.
+// ---------------------------------------------------------------------------
+
+apiClient.interceptors.request.use(
+  (config) => {
+    const token = getAccessToken();
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
+    }
+    return config;
+  },
+  (err) => Promise.reject(err),
+);
+
+// ---------------------------------------------------------------------------
+// Response interceptor
+// On 401: attempt silent refresh once, then retry the original request.
+// On double failure: broadcast logout so AuthContext can clean up.
+// ---------------------------------------------------------------------------
+
+apiClient.interceptors.response.use(
+  (response) => response,
+  async (err: AxiosError) => {
+    const originalConfig = err.config as RetryableConfig | undefined;
+
+    if (!isUnauthorizedError(err) || !originalConfig || originalConfig._retried) {
+      return Promise.reject(err);
+    }
+
+    // Mark so we never retry twice
+    originalConfig._retried = true;
+
+    if (isRefreshing) {
+      // Another request already triggered a refresh — join the queue
+      try {
+        const newToken = await queueRequest();
+        originalConfig.headers.Authorization = `Bearer ${newToken}`;
+        return apiClient(originalConfig);
+      } catch (queueErr) {
+        return Promise.reject(queueErr);
+      }
+    }
+
+    isRefreshing = true;
+
+    try {
+      const newToken = await silentRefresh();
+      setAccessToken(newToken);
+      flushQueue(newToken);
+      originalConfig.headers.Authorization = `Bearer ${newToken}`;
+      return apiClient(originalConfig);
+    } catch (refreshErr) {
+      rejectQueue(refreshErr);
+      clearAccessToken();
+      broadcastLogout();
+      return Promise.reject(refreshErr);
+    } finally {
+      isRefreshing = false;
+    }
+  },
+);
+
+===== report.ts =====
+// src/frontend/api/report.ts
+//
+// API layer for admin reports. Currently only the dashboard snapshot
+// endpoint exists on the backend (GET /api/admin/reports) — financial,
+// student, batch, payment, receipt, and CSV export routes are not yet
+// implemented server-side and are out of scope for this module until
+// their route handlers exist.
+
+import { get } from './request';
+import type { DashboardStats } from '@/frontend/types/dashboard';
+
+/**
+ * Fetches the full admin dashboard snapshot: counts, fee/payment/receipt
+ * aggregates, 7/30-day revenue series, and top lists.
+ *
+ * No query params — the backend always returns the complete snapshot.
+ */
+export async function getDashboardStats(): Promise<DashboardStats> {
+  return get<DashboardStats>('/admin/reports');
+}
+
+===== request.ts =====
+import { type AxiosRequestConfig } from 'axios';
+import apiClient from './client';
+import type { ApiResponse } from './types';
+
+/**
+ * Every backend route handler wraps its payload in { success, message, data }
+ * (see src/lib/response.ts). These helpers unwrap that envelope once, here,
+ * so every call site can work with the real payload type directly instead
+ * of re-unwrapping .data.data everywhere it's used.
+ */
+async function unwrap<T>(promise: Promise<{ data: ApiResponse<T> }>): Promise<T> {
+  const response = await promise;
+  return response.data.data as T;
+}
+
+/**
+ * Typed GET helper.
+ */
+export async function get<T>(url: string, config?: AxiosRequestConfig): Promise<T> {
+  return unwrap<T>(apiClient.get<ApiResponse<T>>(url, config));
+}
+
+/**
+ * Typed POST helper.
+ */
+export async function post<T>(
+  url: string,
+  data?: unknown,
+  config?: AxiosRequestConfig,
+): Promise<T> {
+  return unwrap<T>(apiClient.post<ApiResponse<T>>(url, data, config));
+}
+
+/**
+ * Typed PUT helper.
+ */
+export async function put<T>(
+  url: string,
+  data?: unknown,
+  config?: AxiosRequestConfig,
+): Promise<T> {
+  return unwrap<T>(apiClient.put<ApiResponse<T>>(url, data, config));
+}
+
+/**
+ * Typed PATCH helper.
+ */
+export async function patch<T>(
+  url: string,
+  data?: unknown,
+  config?: AxiosRequestConfig,
+): Promise<T> {
+  return unwrap<T>(apiClient.patch<ApiResponse<T>>(url, data, config));
+}
+
+/**
+ * Typed DELETE helper.
+ */
+export async function del<T>(url: string, config?: AxiosRequestConfig): Promise<T> {
+  return unwrap<T>(apiClient.delete<ApiResponse<T>>(url, config));
+}
+
+===== student.ts =====
+// src/frontend/api/student.ts
+//
+// API layer for admin Student Management. Mirrors src/frontend/api/auth.ts
+// and report.ts in shape and conventions � thin wrappers around the typed
+// get/put/patch helpers in request.ts, no business logic here.
+
+import { get, put, patch } from './request';
+import type {
+  StudentsListResult,
+  StudentDetail,
+  StudentUpdateResult,
+  ListStudentsParams,
+  StudentUpdateInput,
+  StudentStatusUpdateInput,
+  StudentStatusUpdateResult,
+  BatchTransferInput,
+  BatchTransferResult,
+} from '@/frontend/types/student';
+
+/**
+ * GET /api/admin/students
+ * Undefined params are simply omitted from the query string by axios �
+ * matches the route handler's `?? undefined` handling on each param.
+ */
+export async function listStudents(params: ListStudentsParams): Promise<StudentsListResult> {
+  return get<StudentsListResult>('/admin/students', { params });
+}
+
+/**
+ * GET /api/admin/students/[id]
+ */
+export async function getStudent(id: number): Promise<StudentDetail> {
+  return get<StudentDetail>(`/admin/students/${id}`);
+}
+
+/**
+ * PUT /api/admin/students/[id]
+ * Only fullName, phone, address, guardianName, guardianPhone are accepted �
+ * username and gender are locked at registration (see updateStudentSchema).
+ */
+export async function updateStudent(
+  id: number,
+  input: StudentUpdateInput,
+): Promise<StudentUpdateResult> {
+  return put<StudentUpdateResult>(`/admin/students/${id}`, input);
+}
+
+/**
+ * PATCH /api/admin/students/[id]/status
+ * Deactivate/reactivate only � SUSPENDED is not settable through this
+ * endpoint (see StudentStatusUpdateInput).
+ */
+export async function updateStudentStatus(
+  id: number,
+  input: StudentStatusUpdateInput,
+): Promise<StudentStatusUpdateResult> {
+  return patch<StudentStatusUpdateResult>(`/admin/students/${id}/status`, input);
+}
+
+/**
+ * PATCH /api/admin/students/[id]/batch
+ * Transfers the student's active batch assignment. Backend validates
+ * capacity, active status, and sport status � errors surface via
+ * parseApiError() same as every other mutation.
+ */
+export async function transferStudentBatch(
+  id: number,
+  input: BatchTransferInput,
+): Promise<BatchTransferResult> {
+  return patch<BatchTransferResult>(`/admin/students/${id}/batch`, input);
+}
+
+===== types.ts =====
+/**
+ * Standard API response envelope — matches src/lib/response.ts exactly.
+ * Every route handler in this project wraps its payload this way:
+ *   { success: true,  message: "...", data: T }
+ *   { success: false, message: "...", data?: unknown }
+ */
+export interface ApiResponse<T = unknown> {
+  success: boolean;
+  message: string;
+  data?: T;
+}
+
+/**
+ * Standard envelope for successful list responses.
+ */
+export interface PaginatedResponse<T> {
+  data: T[];
+  total: number;
+  page: number;
+  limit: number;
+}
+
+/**
+ * Standard envelope for single-resource responses.
+ */
+export interface ResourceResponse<T> {
+  data: T;
+}
+
+/**
+ * Generic success message response.
+ */
+export interface MessageResponse {
+  message: string;
+}
+
+==================== FRONTEND TYPES ====================
+
+===== auth.ts =====
+export type Role = 'ADMIN' | 'COACH' | 'STUDENT';
+
+export type UserStatus = 'ACTIVE' | 'INACTIVE';
+
+export interface AuthUser {
+  id: number;
+  username: string;
+  role: Role;
+  status: UserStatus;
+}
+
+export interface AuthState {
+  user: AuthUser | null;
+  isLoading: boolean;
+  isAuthenticated: boolean;
+}
+
+export interface LoginCredentials {
+  username: string;
+  password: string;
+}
+
+export interface LoginResponse {
+  accessToken: string;
+  user: AuthUser;
+}
+
+export interface RefreshResponse {
+  accessToken: string;
+}
+
+export interface MeResponse {
+  id: number;
+  username: string;
+  role: Role;
+  status: UserStatus;
+}
+
+===== batch.ts =====
+// src/frontend/types/batch.ts
+//
+// Minimal batch shape for the Transfer Batch dropdown only — NOT a full
+// Batch Management type layer (that arrives in Phase 5.4). Deliberately
+// narrow: only the fields the dropdown needs to display and to
+// client-side filter candidates. Mirrors a subset of GET /api/admin/batches
+// (src/app/api/admin/batches/route.ts) — monthlyFee, schedule, coach,
+// createdAt are intentionally omitted since the dropdown doesn't use them.
+
+export interface BatchOptionSport {
+  id: number;
+  name: string;
+  isActive: boolean;
+}
+
+export interface BatchOption {
+  id: number;
+  name: string;
+  isActive: boolean;
+  currentCount: number;
+  maxCapacity: number;
+  sport: BatchOptionSport;
+}
+
+export interface BatchOptionsResult {
+  batches: BatchOption[];
+}
+
+===== dashboard.ts =====
+// src/frontend/types/dashboard.ts
+//
+// Mirrors the JSON shape returned by GET /api/admin/reports
+// (see src/app/api/admin/reports/route.ts).
+//
+// IMPORTANT: All monetary fields are strings here, not numbers.
+// The backend serializes Prisma.Decimal -> string via .toString() in the
+// route handler. Do not convert to number in this layer — formatting
+// happens only at render time via the currency formatter (Batch 2).
+
+export interface DashboardStudentStats {
+  total: number;
+  active: number;
+  inactive: number;
+  suspended: number;
+  newLast30Days: number;
+}
+
+export interface DashboardCoachStats {
+  total: number;
+  active: number;
+  inactive: number;
+}
+
+export interface DashboardSportStats {
+  total: number;
+  active: number;
+}
+
+export interface DashboardBatchStats {
+  total: number;
+  active: number;
+  inactive: number;
+}
+
+export interface DashboardFeeStats {
+  totalPending: string;
+  totalOverdue: string;
+  totalCollectedThisMonth: string;
+  totalCollectedAllTime: string;
+}
+
+export interface DashboardPaymentStats {
+  totalOnline: string;
+  totalOffline: string;
+  countOnline: number;
+  countOffline: number;
+}
+
+export interface DashboardReceiptStats {
+  total: number;
+  whatsappSent: number;
+  whatsappPending: number;
+  pdfGenerated: number;
+}
+
+export interface RevenueDataPoint {
+  date: string; // YYYY-MM-DD
+  amount: string;
+  count: number;
+}
+
+export interface TopSport {
+  id: number;
+  name: string;
+  studentCount: number;
+}
+
+export interface TopCoach {
+  id: number;
+  fullName: string;
+  studentCount: number;
+}
+
+export interface TopBatchOccupancy {
+  id: number;
+  name: string;
+  sport: string;
+  currentCount: number;
+  maxCapacity: number;
+  occupancy: number; // percentage, 0-100
+}
+
+export interface TopStudentDue {
+  id: number;
+  fullName: string;
+  username: string;
+  totalDue: string;
+  pendingCount: number;
+}
+
+export interface DashboardTopLists {
+  topSportsByStudents: TopSport[];
+  topCoachesByStudents: TopCoach[];
+  topBatchesByOccupancy: TopBatchOccupancy[];
+  topStudentsByPendingDues: TopStudentDue[];
+}
+
+export interface DashboardStats {
+  students: DashboardStudentStats;
+  coaches: DashboardCoachStats;
+  sports: DashboardSportStats;
+  batches: DashboardBatchStats;
+  fees: DashboardFeeStats;
+  payments: DashboardPaymentStats;
+  receipts: DashboardReceiptStats;
+  revenueLast7Days: RevenueDataPoint[];
+  revenueLast30Days: RevenueDataPoint[];
+  topLists: DashboardTopLists;
+}
+
+===== student.ts =====
+// src/frontend/types/student.ts
+//
+// Mirrors the JSON shapes returned by the Student Management API exactly:
+//   GET   /api/admin/students             (src/app/api/admin/students/route.ts)
+//   GET   /api/admin/students/[id]        (src/app/api/admin/students/[id]/route.ts)
+//   PUT   /api/admin/students/[id]        (src/app/api/admin/students/[id]/route.ts)
+//   PATCH /api/admin/students/[id]/status (src/app/api/admin/students/[id]/status/route.ts)
+//   PATCH /api/admin/students/[id]/batch  (src/app/api/admin/students/[id]/batch/route.ts)
+//
+// No monetary fields here, so no string/number caveat like dashboard.ts �
+// every field below matches the backend's JSON type directly.
+
+export type Gender = 'MALE' | 'FEMALE';
+
+/**
+ * Broader than frontend/types/auth.ts's UserStatus ('ACTIVE' | 'INACTIVE'
+ * only, since only those users can hold an authenticated session). Students
+ * can also be SUSPENDED (see enum UserStatus in prisma/schema.prisma), and
+ * the list filter needs to select it even though the status-toggle action
+ * does not expose it (see StudentStatusUpdateInput below).
+ */
+export type StudentStatus = 'ACTIVE' | 'INACTIVE' | 'SUSPENDED';
+
+export interface StudentUser {
+  id: number;
+  username: string;
+  status: StudentStatus;
+}
+
+export interface StudentSport {
+  id: number;
+  name: string;
+}
+
+/** Shape used in the list response's currentBatch/currentSport fields. */
+export interface StudentListBatch {
+  id: number;
+  name: string;
+  sport: StudentSport;
+}
+
+/** Shape used in the detail response's currentBatch field (adds joinedAt). */
+export interface StudentCurrentBatch {
+  id: number;
+  name: string;
+  joinedAt: string; // ISO date string
+  sport: StudentSport;
+}
+
+/** One entry in the detail response's batchHistory array. */
+export interface StudentBatchHistoryEntry {
+  id: number;
+  name: string;
+  joinedAt: string; // ISO date string
+  leftAt: string | null; // ISO date string
+  sport: StudentSport;
+}
+
+// -- List response ------------------------------------------------------
+
+export interface StudentListItem {
+  id: number;
+  fullName: string;
+  gender: Gender;
+  phone: string;
+  joiningDate: string; // ISO date string
+  user: StudentUser;
+  currentBatch: StudentListBatch | null;
+  currentSport: StudentSport | null;
+}
+
+export interface StudentsPagination {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
+
+export interface StudentsListResult {
+  students: StudentListItem[];
+  pagination: StudentsPagination;
+}
+
+// -- Detail response ----------------------------------------------------
+
+export interface StudentDetail {
+  id: number;
+  fullName: string;
+  gender: Gender;
+  phone: string;
+  address: string | null;
+  guardianName: string | null;
+  guardianPhone: string | null;
+  joiningDate: string; // ISO date string
+  updatedAt: string; // ISO date string
+  user: StudentUser;
+  currentBatch: StudentCurrentBatch | null;
+  batchHistory: StudentBatchHistoryEntry[];
+}
+
+// -- Update response ----------------------------------------------------
+// PUT /api/admin/students/[id] returns the same shape as StudentDetail
+// minus batchHistory � the route handler only derives + returns currentBatch.
+
+export type StudentUpdateResult = Omit<StudentDetail, 'batchHistory'>;
+
+// -- Request inputs -----------------------------------------------------
+// Mirrors src/lib/validators/student.ts exactly � only fields the backend
+// actually accepts.
+
+export interface ListStudentsParams {
+  page?: number;
+  limit?: number;
+  status?: StudentStatus;
+  search?: string;
+}
+
+export interface StudentUpdateInput {
+  fullName?: string;
+  phone?: string;
+  address?: string | null;
+  guardianName?: string | null;
+  guardianPhone?: string | null;
+}
+
+/**
+ * SUSPENDED is intentionally excluded � studentStatusSchema on the backend
+ * only accepts ACTIVE or INACTIVE for this endpoint (not a student
+ * self-service action).
+ */
+export interface StudentStatusUpdateInput {
+  status: 'ACTIVE' | 'INACTIVE';
+}
+
+export interface StudentStatusUpdateResult {
+  studentId: number;
+  status: 'ACTIVE' | 'INACTIVE';
+}
+
+export interface BatchTransferInput {
+  batchId: number;
+}
+
+export interface BatchTransferResult {
+  studentId: number;
+  newBatchId: number;
+}
+
+==================== HOOKS ====================
+
+===== useAuth.ts =====
+// src/hooks/useAuth.ts
+// Auth context hook — implementation in Phase 1.2
+
+export function useAuth() {
+  return {
+    user: null,
+    isLoading: false,
+    isAuthenticated: false,
+  }
+}
+
+===== useBatchOptions.ts =====
+// src/hooks/useBatchOptions.ts
+'use client';
+
+import { useQuery } from '@tanstack/react-query';
+import { listBatchOptions } from '@/frontend/api/batch';
+import type { BatchOptionsResult } from '@/frontend/types/batch';
+
+export const BATCH_OPTIONS_QUERY_KEY = ['batches', 'options'] as const;
+
+/**
+ * Fetches a broad page of batches for the Transfer Batch dropdown only —
+ * not the eventual Batch Management list query (Phase 5.4). Kept under a
+ * distinct key so it won't collide with or be invalidated by that phase's
+ * hooks later.
+ *
+ * enabled defaults to true, but TransferBatchAction passes the dialog's
+ * open state so this never fetches until the dialog is actually opened.
+ */
+export function useBatchOptions(enabled = true) {
+  return useQuery<BatchOptionsResult>({
+    queryKey: BATCH_OPTIONS_QUERY_KEY,
+    queryFn: listBatchOptions,
+    staleTime: 60_000, // batches change far less often than student data
+    enabled,
+  });
+}
+
+===== useDashboardStats.ts =====
+// src/frontend/hooks/useDashboardStats.ts
+'use client';
+
+import { useQuery } from '@tanstack/react-query';
+import { getDashboardStats } from '@/frontend/api/report';
+import type { DashboardStats } from '@/frontend/types/dashboard';
+
+/**
+ * Query key for the admin dashboard snapshot.
+ * Single source of truth — reuse this constant for any future
+ * invalidation (e.g. after a payment is recorded elsewhere in the app).
+ */
+export const DASHBOARD_QUERY_KEY = ['dashboard'] as const;
+
+/**
+ * Fetches and caches the admin dashboard snapshot.
+ *
+ * Inherits global defaults from Providers.tsx (staleTime: 30s,
+ * refetchOnWindowFocus: true, no retry on 4xx). No overrides here —
+ * the dashboard has no reason to diverge from those defaults yet.
+ */
+export function useDashboardStats() {
+  return useQuery<DashboardStats>({
+    queryKey: DASHBOARD_QUERY_KEY,
+    queryFn: getDashboardStats,
+  });
+}
+
+===== useStudent.ts =====
+// src/hooks/useStudent.ts
+'use client';
+
+import { useQuery } from '@tanstack/react-query';
+import { getStudent } from '@/frontend/api/student';
+import type { StudentDetail } from '@/frontend/types/student';
+
+/**
+ * Query key factory for a single student's detail. Shares the ['students']
+ * prefix with studentsListKey so both list and detail caches are cleared
+ * together by invalidateQueries({ queryKey: ['students'] }).
+ */
+export function studentKey(id: number) {
+  return ['students', 'detail', id] as const;
+}
+
+/**
+ * Fetches a single student's full profile.
+ * enabled: Number.isFinite(id) guards against firing with an invalid/NaN id
+ * while the [id] route param is still resolving.
+ */
+export function useStudent(id: number) {
+  return useQuery<StudentDetail>({
+    queryKey: studentKey(id),
+    queryFn: () => getStudent(id),
+    enabled: Number.isFinite(id),
+  });
+}
+
+===== useStudents.ts =====
+// src/hooks/useStudents.ts
+'use client';
+
+import { useQuery } from '@tanstack/react-query';
+import { listStudents } from '@/frontend/api/student';
+import type { StudentsListResult, ListStudentsParams } from '@/frontend/types/student';
+
+/**
+ * Query key factory for the students list. Includes params so each distinct
+ * page/filter/search combination caches separately. All students queries
+ * (list + detail) share the ['students', ...] prefix so a single
+ * invalidateQueries({ queryKey: ['students'] }) call � done after every
+ * mutation � clears both without two separate calls.
+ */
+export function studentsListKey(params: ListStudentsParams) {
+  return ['students', 'list', params] as const;
+}
+
+/**
+ * Fetches a paginated, filtered list of students.
+ * Inherits global TanStack Query defaults from Providers.tsx (staleTime,
+ * refetchOnWindowFocus, retry) � no overrides here, same as useDashboardStats.
+ */
+export function useStudents(params: ListStudentsParams) {
+  return useQuery<StudentsListResult>({
+    queryKey: studentsListKey(params),
+    queryFn: () => listStudents(params),
+  });
+}
+
+===== useToast.ts =====
+// src/hooks/useToast.ts
+// Toast notification hook — implementation in Phase 1.2
+
+export function useToast() {
+  return {
+    toast: (_message: string) => {},
+  }
+}
+
+===== useTransferStudentBatch.ts =====
+// src/hooks/useTransferStudentBatch.ts
+'use client';
+
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { transferStudentBatch } from '@/frontend/api/student';
+import { DASHBOARD_QUERY_KEY } from '@/hooks/useDashboardStats';
+import type { BatchTransferInput, BatchTransferResult } from '@/frontend/types/student';
+
+interface TransferStudentBatchVariables {
+  id: number;
+  input: BatchTransferInput;
+}
+
+/**
+ * Transfers a student's active batch assignment.
+ *
+ * Invalidates ['students'] (list + detail) so the new batch/sport shows
+ * immediately, AND DASHBOARD_QUERY_KEY, since a transfer changes batch
+ * occupancy counts (Batches section, Top Batches by Occupancy) shown on the
+ * admin dashboard (Phase 5.2) — same rationale as useUpdateStudentStatus.
+ */
+export function useTransferStudentBatch() {
+  const queryClient = useQueryClient();
+
+  return useMutation<BatchTransferResult, unknown, TransferStudentBatchVariables>({
+    mutationFn: ({ id, input }) => transferStudentBatch(id, input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['students'] });
+      void queryClient.invalidateQueries({ queryKey: DASHBOARD_QUERY_KEY });
+    },
+  });
+}
+
+===== useUpdateStudent.ts =====
+// src/hooks/useUpdateStudent.ts
+'use client';
+
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { updateStudent } from '@/frontend/api/student';
+import type { StudentUpdateInput, StudentUpdateResult } from '@/frontend/types/student';
+
+interface UpdateStudentVariables {
+  id: number;
+  input: StudentUpdateInput;
+}
+
+/**
+ * Updates a student's editable fields (fullName, phone, address,
+ * guardianName, guardianPhone). On success, invalidates every ['students']
+ * query � list and this student's detail both share that key prefix, so one
+ * call clears both caches.
+ */
+export function useUpdateStudent() {
+  const queryClient = useQueryClient();
+
+  return useMutation<StudentUpdateResult, unknown, UpdateStudentVariables>({
+    mutationFn: ({ id, input }) => updateStudent(id, input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['students'] });
+    },
+  });
+}
+
+===== useUpdateStudentStatus.ts =====
+// src/hooks/useUpdateStudentStatus.ts
+'use client';
+
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { updateStudentStatus } from '@/frontend/api/student';
+import { DASHBOARD_QUERY_KEY } from '@/hooks/useDashboardStats';
+import type {
+  StudentStatusUpdateInput,
+  StudentStatusUpdateResult,
+} from '@/frontend/types/student';
+
+interface UpdateStudentStatusVariables {
+  id: number;
+  input: StudentStatusUpdateInput;
+}
+
+/**
+ * Activates or reactivates a student (ACTIVE | INACTIVE only � SUSPENDED is
+ * not settable here, see StudentStatusUpdateInput).
+ *
+ * Invalidates ['students'] (list + detail) AND DASHBOARD_QUERY_KEY, since a
+ * status flip changes the Students Active/Inactive counts shown on the
+ * admin dashboard (Phase 5.2) � without this the dashboard would show stale
+ * counts until its own 30s staleTime lapses.
+ */
+export function useUpdateStudentStatus() {
+  const queryClient = useQueryClient();
+
+  return useMutation<StudentStatusUpdateResult, unknown, UpdateStudentStatusVariables>({
+    mutationFn: ({ id, input }) => updateStudentStatus(id, input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['students'] });
+      void queryClient.invalidateQueries({ queryKey: DASHBOARD_QUERY_KEY });
+    },
+  });
+}
+
+==================== STUDENT COMPONENTS (REFERENCE) ====================
+
+===== EditStudentAction.tsx =====
+// src/components/admin/students/EditStudentAction.tsx
+//
+// Self-contained edit control: trigger button + form dialog + mutation.
+// State-management pattern matches src/components/auth/LoginForm.tsx
+// (controlled values, a validate() function, field-level + form-level
+// errors, isSubmitting via mutation.isPending) — just against
+// updateStudentSchema's rules instead of login's, and composed from the
+// shadcn primitives rather than hand-rolled inputs/labels.
+//
+// DialogTrigger is styled directly with buttonVariants() rather than
+// composed via render={<Button .../>} — that render pattern is only
+// confirmed for DialogClose (dialog.tsx's own internal close button uses
+// it), not for DialogTrigger. Same proven-safe approach as StudentTableRow's
+// "View Details" link.
+
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
+import { Pencil } from 'lucide-react';
+import {
+  Dialog,
+  DialogTrigger,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+  DialogClose,
+} from '@/components/ui/dialog';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { cn } from '@/frontend/utils/cn';
+import { useUpdateStudent } from '@/hooks/useUpdateStudent';
+import { parseApiError } from '@/frontend/utils/errors';
+import type { StudentDetail, StudentUpdateInput } from '@/frontend/types/student';
+
+interface EditStudentActionProps {
+  student: StudentDetail;
+}
+
+interface FormValues {
+  fullName: string;
+  phone: string;
+  address: string;
+  guardianName: string;
+  guardianPhone: string;
+}
+
+interface FieldErrors {
+  fullName?: string;
+  phone?: string;
+  address?: string;
+  guardianName?: string;
+  guardianPhone?: string;
+}
+
+const PHONE_REGEX = /^[6-9]\d{9}$/;
+
+// Mirrors updateStudentSchema in src/lib/validators/student.ts exactly —
+// same field limits and phone regex — so the form rejects invalid input
+// before it ever reaches the API.
+function validate(values: FormValues): FieldErrors {
+  const errors: FieldErrors = {};
+
+  const fullName = values.fullName.trim();
+  if (!fullName) {
+    errors.fullName = 'Full name is required.';
+  } else if (fullName.length < 2) {
+    errors.fullName = 'Full name must be at least 2 characters';
+  } else if (fullName.length > 100) {
+    errors.fullName = 'Full name must not exceed 100 characters';
+  }
+
+  if (!PHONE_REGEX.test(values.phone)) {
+    errors.phone = 'Phone must be a valid 10-digit Indian mobile number';
+  }
+
+  if (values.address.trim().length > 500) {
+    errors.address = 'Address must not exceed 500 characters';
+  }
+
+  if (values.guardianName.trim().length > 100) {
+    errors.guardianName = 'Guardian name must not exceed 100 characters';
+  }
+
+  const guardianPhone = values.guardianPhone.trim();
+  if (guardianPhone && !PHONE_REGEX.test(guardianPhone)) {
+    errors.guardianPhone = 'Guardian phone must be a valid 10-digit Indian mobile number';
+  }
+
+  return errors;
+}
+
+function toFormValues(student: StudentDetail): FormValues {
+  return {
+    fullName: student.fullName,
+    phone: student.phone,
+    address: student.address ?? '',
+    guardianName: student.guardianName ?? '',
+    guardianPhone: student.guardianPhone ?? '',
+  };
+}
+
+export function EditStudentAction({ student }: EditStudentActionProps) {
+  const [open, setOpen] = useState(false);
+  const [values, setValues] = useState<FormValues>(() => toFormValues(student));
+  const [errors, setErrors] = useState<FieldErrors>({});
+  const [formError, setFormError] = useState<string | null>(null);
+  const mutation = useUpdateStudent();
+
+  // Reset only on the closed→open transition, not on every `student`
+  // reference change while the dialog is open. useStudent() inherits
+  // refetchOnWindowFocus: true — if the dialog stayed open across a
+  // background refetch, resetting on every `student` change here would
+  // silently overwrite in-progress edits with the server's current values.
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      setValues(toFormValues(student));
+      setErrors({});
+      setFormError(null);
+    }
+    wasOpenRef.current = open;
+  }, [open, student]);
+
+  function handleChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const { name, value } = e.target;
+    setValues((prev) => ({ ...prev, [name]: value }));
+    if (errors[name as keyof FieldErrors]) {
+      setErrors((prev) => ({ ...prev, [name]: undefined }));
+    }
+    if (formError) setFormError(null);
+  }
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+
+    const fieldErrors = validate(values);
+    if (Object.keys(fieldErrors).length > 0) {
+      setErrors(fieldErrors);
+      return;
+    }
+
+    // Empty optional fields are sent as null to actually clear them —
+    // matches updateStudentSchema's .optional().nullable() and the
+    // service's `?? null` fallback, rather than persisting '' strings.
+    const input: StudentUpdateInput = {
+      fullName: values.fullName.trim(),
+      phone: values.phone.trim(),
+      address: values.address.trim() || null,
+      guardianName: values.guardianName.trim() || null,
+      guardianPhone: values.guardianPhone.trim() || null,
+    };
+
+    mutation.mutate(
+      { id: student.id, input },
+      {
+        onSuccess: () => {
+          toast.success('Student updated.');
+          setOpen(false);
+        },
+        onError: (err) => {
+          setFormError(parseApiError(err).message);
+        },
+      },
+    );
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger type="button" className={cn(buttonVariants({ variant: 'outline', size: 'sm' }))}>
+        <Pencil /> Edit Profile
+      </DialogTrigger>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Edit Student</DialogTitle>
+          <DialogDescription>
+            Username and gender are locked at registration and can&apos;t be changed here.
+          </DialogDescription>
+        </DialogHeader>
+
+        <form onSubmit={handleSubmit} noValidate className="space-y-4">
+          {formError && (
+            <Alert variant="destructive" role="alert" aria-live="assertive">
+              <AlertDescription>{formError}</AlertDescription>
+            </Alert>
+          )}
+
+          <div className="space-y-1.5">
+            <Label htmlFor="edit-fullName">Full Name</Label>
+            <Input
+              id="edit-fullName"
+              name="fullName"
+              value={values.fullName}
+              onChange={handleChange}
+              disabled={mutation.isPending}
+              aria-invalid={!!errors.fullName}
+              aria-describedby={errors.fullName ? 'edit-fullName-error' : undefined}
+            />
+            {errors.fullName && (
+              <p id="edit-fullName-error" role="alert" className="text-xs text-destructive">
+                {errors.fullName}
+              </p>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="edit-phone">Phone</Label>
+            <Input
+              id="edit-phone"
+              name="phone"
+              value={values.phone}
+              onChange={handleChange}
+              disabled={mutation.isPending}
+              aria-invalid={!!errors.phone}
+              aria-describedby={errors.phone ? 'edit-phone-error' : undefined}
+            />
+            {errors.phone && (
+              <p id="edit-phone-error" role="alert" className="text-xs text-destructive">
+                {errors.phone}
+              </p>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="edit-address">Address</Label>
+            <Input
+              id="edit-address"
+              name="address"
+              value={values.address}
+              onChange={handleChange}
+              disabled={mutation.isPending}
+              aria-invalid={!!errors.address}
+              aria-describedby={errors.address ? 'edit-address-error' : undefined}
+            />
+            {errors.address && (
+              <p id="edit-address-error" role="alert" className="text-xs text-destructive">
+                {errors.address}
+              </p>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="edit-guardianName">Guardian Name</Label>
+            <Input
+              id="edit-guardianName"
+              name="guardianName"
+              value={values.guardianName}
+              onChange={handleChange}
+              disabled={mutation.isPending}
+              aria-invalid={!!errors.guardianName}
+              aria-describedby={errors.guardianName ? 'edit-guardianName-error' : undefined}
+            />
+            {errors.guardianName && (
+              <p id="edit-guardianName-error" role="alert" className="text-xs text-destructive">
+                {errors.guardianName}
+              </p>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="edit-guardianPhone">Guardian Phone</Label>
+            <Input
+              id="edit-guardianPhone"
+              name="guardianPhone"
+              value={values.guardianPhone}
+              onChange={handleChange}
+              disabled={mutation.isPending}
+              aria-invalid={!!errors.guardianPhone}
+              aria-describedby={errors.guardianPhone ? 'edit-guardianPhone-error' : undefined}
+            />
+            {errors.guardianPhone && (
+              <p id="edit-guardianPhone-error" role="alert" className="text-xs text-destructive">
+                {errors.guardianPhone}
+              </p>
+            )}
+          </div>
+
+          <DialogFooter>
+            <DialogClose render={<Button type="button" variant="outline" />}>Cancel</DialogClose>
+            <Button type="submit" disabled={mutation.isPending}>
+              {mutation.isPending ? 'Saving…' : 'Save Changes'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+===== StudentBatchCard.tsx =====
+// src/components/admin/students/StudentBatchCard.tsx
+//
+// Pure read-only display of current batch assignment + batch history for
+// the student detail page. No action callbacks — Transfer is composed
+// around this component by the page in Batch 5.
+
+import { format, parseISO } from 'date-fns';
+import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
+import { Separator } from '@/components/ui/separator';
+import type { StudentDetail } from '@/frontend/types/student';
+
+interface StudentBatchCardProps {
+  student: StudentDetail;
+}
+
+export function StudentBatchCard({ student }: StudentBatchCardProps) {
+  const { currentBatch, batchHistory } = student;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Batch Assignment</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {currentBatch ? (
+          <div>
+            <p className="text-sm font-medium text-foreground">{currentBatch.name}</p>
+            <p className="text-xs text-muted-foreground">
+              {currentBatch.sport.name} · Joined{' '}
+              {format(parseISO(currentBatch.joinedAt), 'MMM d, yyyy')}
+            </p>
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground">No active batch assignment.</p>
+        )}
+
+        {batchHistory.length > 0 && (
+          <>
+            <Separator />
+            <div>
+              <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Batch History
+              </h4>
+              <ul className="space-y-2">
+                {batchHistory.map((entry) => (
+                  <li key={entry.id} className="text-sm">
+                    <p className="text-foreground">
+                      {entry.name}{' '}
+                      <span className="text-muted-foreground">· {entry.sport.name}</span>
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {format(parseISO(entry.joinedAt), 'MMM d, yyyy')}
+                      {' – '}
+                      {entry.leftAt ? format(parseISO(entry.leftAt), 'MMM d, yyyy') : 'present'}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+===== StudentDetailPageContent.tsx =====
+// src/components/admin/students/StudentDetailPageContent.tsx
+//
+// Single owner of useStudent(id) for the student detail page. Distinguishes
+// a 404 (student not found / bad id) from other failures via
+// parseApiError()'s status field — DashboardPageContent's plain
+// `error instanceof Error` check can't make that distinction since
+// AxiosError.message is a generic string, not the backend's actual message.
+//
+// "Back to Students" stays mounted across loading/error/loaded states so
+// the page chrome doesn't shift — only the content below it swaps.
+
+'use client';
+
+import Link from 'next/link';
+import { ArrowLeft, RefreshCw } from 'lucide-react';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { cn } from '@/frontend/utils/cn';
+import { parseApiError } from '@/frontend/utils/errors';
+import { useStudent } from '@/hooks/useStudent';
+import { StudentProfileCard } from './StudentProfileCard';
+import { StudentBatchCard } from './StudentBatchCard';
+import { StudentDetailSkeleton } from './skeletons/StudentDetailSkeleton';
+
+interface StudentDetailPageContentProps {
+  studentId: number;
+}
+
+export function StudentDetailPageContent({ studentId }: StudentDetailPageContentProps) {
+  const { data, isPending, isError, error, refetch, isFetching } = useStudent(studentId);
+
+  const backLink = (
+    <Link href="/students" className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }))}>
+      <ArrowLeft /> Back to Students
+    </Link>
+  );
+
+  // ── Loading ──────────────────────────────────────────────────────────
+  if (isPending) {
+    return (
+      <div className="space-y-4">
+        {backLink}
+        <StudentDetailSkeleton />
+      </div>
+    );
+  }
+
+  // ── Error ────────────────────────────────────────────────────────────
+  if (isError) {
+    const { message, status } = parseApiError(error);
+
+    // getStudentService throws Errors.NOT_FOUND('Student') when the id
+    // doesn't resolve to a real student — distinct empty-state copy rather
+    // than the generic retry panel, since retrying won't help here.
+    if (status === 404) {
+      return (
+        <div className="space-y-4">
+          {backLink}
+          <div className="rounded-lg border border-border bg-card p-6 text-center">
+            <p className="text-sm font-medium text-foreground">Student not found</p>
+            <p className="mt-1 text-sm text-muted-foreground">
+              This student may have been removed, or the link is incorrect.
+            </p>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="space-y-4">
+        {backLink}
+        <div className="rounded-lg border border-destructive/50 bg-destructive/5 p-6 text-center">
+          <p className="text-sm font-medium text-foreground">Couldn&apos;t load this student</p>
+          <p className="mt-1 text-sm text-muted-foreground">{message}</p>
+          <Button
+            variant="default"
+            size="sm"
+            onClick={() => refetch()}
+            disabled={isFetching}
+            className="mt-4"
+          >
+            <RefreshCw className={isFetching ? 'animate-spin' : undefined} />
+            {isFetching ? 'Retrying…' : 'Retry'}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  // ── Loaded ───────────────────────────────────────────────────────────
+  return (
+    <div className="space-y-4">
+      {backLink}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <StudentProfileCard student={data} />
+        <StudentBatchCard student={data} />
+      </div>
+    </div>
+  );
+}
+
+===== StudentProfileCard.tsx =====
+// src/components/admin/students/StudentProfileCard.tsx
+//
+// Pure read-only profile display for the student detail page. No action
+// callbacks — the page composes Edit behavior around this component in
+// Batch 5 rather than this component exposing hooks for it.
+
+import { format, parseISO } from 'date-fns';
+import { Card, CardHeader, CardTitle, CardContent, CardAction } from '@/components/ui/card';
+import { Avatar } from '@/components/shared/Avatar';
+import { StudentStatusBadge } from './StudentStatusBadge';
+import type { StudentDetail } from '@/frontend/types/student';
+
+interface StudentProfileCardProps {
+  student: StudentDetail;
+}
+
+export function StudentProfileCard({ student }: StudentProfileCardProps) {
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex items-center gap-3">
+          <Avatar gender={student.gender} name={student.fullName} size="lg" />
+          <div className="min-w-0">
+            <CardTitle>{student.fullName}</CardTitle>
+            <p className="truncate text-sm text-muted-foreground">@{student.user.username}</p>
+          </div>
+        </div>
+        <CardAction>
+          <StudentStatusBadge status={student.user.status} />
+        </CardAction>
+      </CardHeader>
+      <CardContent>
+        <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Field label="Phone" value={student.phone} />
+          <Field label="Gender" value={student.gender === 'MALE' ? 'Male' : 'Female'} />
+          <Field label="Address" value={student.address ?? '—'} />
+          <Field label="Joined" value={format(parseISO(student.joiningDate), 'MMM d, yyyy')} />
+          <Field label="Guardian Name" value={student.guardianName ?? '—'} />
+          <Field label="Guardian Phone" value={student.guardianPhone ?? '—'} />
+        </dl>
+      </CardContent>
+    </Card>
+  );
+}
+
+function Field({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <dt className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        {label}
+      </dt>
+      <dd className="mt-0.5 text-sm text-foreground">{value}</dd>
+    </div>
+  );
+}
+
+===== StudentsFilters.tsx =====
+// src/components/admin/students/StudentsFilters.tsx
+//
+// Search + status filter bar above the students table. Search input is
+// debounced locally (300ms) so keystrokes don't trigger a query on every
+// character — only the settled value propagates up via onSearchChange.
+// Status select propagates immediately since it's a discrete choice.
+
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import { Input } from '@/components/ui/input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import type { StudentStatus } from '@/frontend/types/student';
+
+const DEBOUNCE_MS = 300;
+
+/** Sentinel for "no status filter" — Select can't carry an undefined value. */
+const ALL_STATUSES = 'ALL' as const;
+
+interface StudentsFiltersProps {
+  search: string;
+  status: StudentStatus | undefined;
+  onSearchChange: (value: string) => void;
+  onStatusChange: (status: StudentStatus | undefined) => void;
+}
+
+export function StudentsFilters({
+  search,
+  status,
+  onSearchChange,
+  onStatusChange,
+}: StudentsFiltersProps) {
+  // Local buffer so every keystroke re-renders only this input, not the
+  // page-level query params (and therefore not the students query) until
+  // the debounce settles.
+  const [searchInput, setSearchInput] = useState(search);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(() => {
+      onSearchChange(searchInput);
+    }, DEBOUNCE_MS);
+
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchInput]);
+
+  return (
+    <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+      <Input
+        placeholder="Search by name, username, or phone…"
+        value={searchInput}
+        onChange={(e) => setSearchInput(e.target.value)}
+        className="sm:max-w-xs"
+        aria-label="Search students"
+      />
+      <Select
+        value={status ?? ALL_STATUSES}
+        onValueChange={(value) =>
+          onStatusChange(value && value !== ALL_STATUSES ? (value as StudentStatus) : undefined)
+        }
+      >
+        <SelectTrigger className="sm:w-40" aria-label="Filter by status">
+          <SelectValue placeholder="All statuses" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={ALL_STATUSES}>All statuses</SelectItem>
+          <SelectItem value="ACTIVE">Active</SelectItem>
+          <SelectItem value="INACTIVE">Inactive</SelectItem>
+          <SelectItem value="SUSPENDED">Suspended</SelectItem>
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
+
+===== StudentsPageContent.tsx =====
+// src/components/admin/students/StudentsPageContent.tsx
+//
+// Single owner of useStudents() for the students list page. Holds page/
+// status/search state, composes StudentsFilters + StudentsTable +
+// StudentsPagination, and handles loading/error/retry — same structure as
+// DashboardPageContent (Phase 5.2).
+
+'use client';
+
+import { useState } from 'react';
+import { RefreshCw } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { useStudents } from '@/hooks/useStudents';
+import { StudentsFilters } from './StudentsFilters';
+import { StudentsTable } from './StudentsTable';
+import { StudentsPagination } from './StudentsPagination';
+import type { StudentStatus } from '@/frontend/types/student';
+
+// Mirrors paginationSchema in src/lib/validators/common.ts exactly
+// (page default 1, limit default 20, limit max 100) — kept explicit here
+// rather than omitted, so the frontend's assumption about the backend
+// default is visible and won't silently drift if that schema ever changes.
+const DEFAULT_PAGE = 1;
+const DEFAULT_LIMIT = 20;
+
+export function StudentsPageContent() {
+  const [page, setPage] = useState(DEFAULT_PAGE);
+  const [status, setStatus] = useState<StudentStatus | undefined>(undefined);
+  const [search, setSearch] = useState('');
+
+  const { data, isPending, isError, error, refetch, isFetching } = useStudents({
+    page,
+    limit: DEFAULT_LIMIT,
+    status,
+    search: search || undefined,
+  });
+
+  // Any active filter/search resets to page 1 — otherwise a user could land
+  // on an out-of-range page for the new, smaller filtered result set.
+  function handleSearchChange(value: string) {
+    setSearch(value);
+    setPage(DEFAULT_PAGE);
+  }
+
+  function handleStatusChange(value: StudentStatus | undefined) {
+    setStatus(value);
+    setPage(DEFAULT_PAGE);
+  }
+
+  const isFiltered = search.trim().length > 0 || status !== undefined;
+
+  // ── Error state ──────────────────────────────────────────────────────
+  // Renders instead of filters/table/pagination entirely, same pattern as
+  // DashboardPageContent — StudentsTable/StudentsPagination have no fetch/
+  // error state of their own, isLoading/data are supplied entirely by this
+  // component.
+  if (isError) {
+    return (
+      <div className="rounded-lg border border-destructive/50 bg-destructive/5 p-6 text-center">
+        <p className="text-sm font-medium text-foreground">Couldn&apos;t load students</p>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {error instanceof Error
+            ? error.message
+            : 'Something went wrong while fetching the student list.'}
+        </p>
+        <Button
+          variant="default"
+          size="sm"
+          onClick={() => refetch()}
+          disabled={isFetching}
+          className="mt-4"
+        >
+          <RefreshCw className={isFetching ? 'animate-spin' : undefined} />
+          {isFetching ? 'Retrying…' : 'Retry'}
+        </Button>
+      </div>
+    );
+  }
+
+  // ── Loading + loaded states ─────────────────────────────────────────
+  return (
+    <div className="space-y-4">
+      <StudentsFilters
+        search={search}
+        status={status}
+        onSearchChange={handleSearchChange}
+        onStatusChange={handleStatusChange}
+      />
+
+      <div className="rounded-lg border border-border bg-card">
+        <StudentsTable
+          students={data?.students ?? []}
+          isLoading={isPending}
+          isFiltered={isFiltered}
+        />
+      </div>
+
+      <StudentsPagination
+        pagination={data?.pagination}
+        isLoading={isPending}
+        onPageChange={setPage}
+      />
+    </div>
+  );
+}
+
+===== StudentsPagination.tsx =====
+// src/components/admin/students/StudentsPagination.tsx
+//
+// Prev/next pagination control for the students list, driven by the
+// pagination object the backend returns (ListStudentsResult.pagination).
+// Owns its own loading state (skeleton in place of the real controls) so
+// the page layout height stays stable across fetches — same pattern as
+// StudentsTable owning its own loading/empty states.
+
+import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/shared/Skeleton';
+import type { StudentsPagination as StudentsPaginationData } from '@/frontend/types/student';
+
+interface StudentsPaginationProps {
+  pagination: StudentsPaginationData | undefined;
+  isLoading: boolean;
+  onPageChange: (page: number) => void;
+}
+
+export function StudentsPagination({ pagination, isLoading, onPageChange }: StudentsPaginationProps) {
+  if (isLoading) {
+    return (
+      <div className="flex items-center justify-between gap-3">
+        <Skeleton className="h-4 w-40" />
+        <div className="flex gap-2">
+          <Skeleton className="h-7 w-24" />
+          <Skeleton className="h-7 w-16" />
+        </div>
+      </div>
+    );
+  }
+
+  if (!pagination || pagination.total === 0) return null;
+
+  const { page, totalPages, total } = pagination;
+
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <p className="text-sm text-muted-foreground">
+        Page {page} of {totalPages} · {total} student{total === 1 ? '' : 's'}
+      </p>
+      <div className="flex gap-2">
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => onPageChange(page - 1)}
+          disabled={page <= 1}
+        >
+          <ChevronLeft /> Previous
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => onPageChange(page + 1)}
+          disabled={page >= totalPages}
+        >
+          Next <ChevronRight />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+===== StudentsTable.tsx =====
+// src/components/admin/students/StudentsTable.tsx
+//
+// Table shell for the students list. Handles loading (skeleton rows) and
+// empty states internally, same pattern as TopListCard from the dashboard
+// (Phase 5.2) — the page owner (Batch 3) only needs to pass isLoading/data.
+
+import {
+  Table,
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableHead,
+  TableCell,
+} from '@/components/ui/table';
+import { Skeleton } from '@/components/shared/Skeleton';
+import { StudentTableRow } from './StudentTableRow';
+import type { StudentListItem } from '@/frontend/types/student';
+
+interface StudentsTableProps {
+  students: StudentListItem[];
+  isLoading: boolean;
+  /** True when a search/status filter is active — swaps the empty-state copy. */
+  isFiltered: boolean;
+}
+
+const COLUMN_COUNT = 6;
+const SKELETON_ROW_COUNT = 8;
+
+export function StudentsTable({ students, isLoading, isFiltered }: StudentsTableProps) {
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Student</TableHead>
+          <TableHead>Batch</TableHead>
+          <TableHead>Phone</TableHead>
+          <TableHead>Status</TableHead>
+          <TableHead>Joined</TableHead>
+          <TableHead className="sr-only">Actions</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {isLoading ? (
+          Array.from({ length: SKELETON_ROW_COUNT }, (_, i) => (
+            <TableRow key={i}>
+              {Array.from({ length: COLUMN_COUNT }, (_, j) => (
+                <TableCell key={j}>
+                  <Skeleton className="h-4 w-full max-w-32" />
+                </TableCell>
+              ))}
+            </TableRow>
+          ))
+        ) : students.length === 0 ? (
+          <TableRow>
+            <TableCell
+              colSpan={COLUMN_COUNT}
+              className="py-8 text-center text-sm text-muted-foreground"
+            >
+              {isFiltered ? 'No students match your filters.' : 'No students yet.'}
+            </TableCell>
+          </TableRow>
+        ) : (
+          students.map((student) => <StudentTableRow key={student.id} student={student} />)
+        )}
+      </TableBody>
+    </Table>
+  );
+}
+
+===== StudentStatusAction.tsx =====
+// src/components/admin/students/StudentStatusAction.tsx
+//
+// Self-contained activate/deactivate control: trigger button + confirm
+// dialog + mutation, all in one component. SUSPENDED has no direct path
+// back to INACTIVE via this control — studentStatusSchema only accepts
+// ACTIVE or INACTIVE as a target (see StudentStatusUpdateInput). Any
+// non-ACTIVE status (INACTIVE or SUSPENDED) offers "Activate"; there is no
+// admin action here to move a student *into* SUSPENDED.
+//
+// DialogTrigger is styled directly with buttonVariants() rather than
+// composed via render={<Button .../>} — that render pattern is only
+// confirmed for DialogClose (dialog.tsx's own internal close button uses
+// it), not for DialogTrigger. Same proven-safe approach as StudentTableRow's
+// "View Details" link.
+
+'use client';
+
+import { useState } from 'react';
+import { toast } from 'sonner';
+import { CheckCircle2, XCircle } from 'lucide-react';
+import {
+  Dialog,
+  DialogTrigger,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+  DialogClose,
+} from '@/components/ui/dialog';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { cn } from '@/frontend/utils/cn';
+import { useUpdateStudentStatus } from '@/hooks/useUpdateStudentStatus';
+import { parseApiError } from '@/frontend/utils/errors';
+import type { StudentStatus } from '@/frontend/types/student';
+
+interface StudentStatusActionProps {
+  studentId: number;
+  status: StudentStatus;
+}
+
+export function StudentStatusAction({ studentId, status }: StudentStatusActionProps) {
+  const [open, setOpen] = useState(false);
+  const mutation = useUpdateStudentStatus();
+
+  const isActive = status === 'ACTIVE';
+  const targetStatus: 'ACTIVE' | 'INACTIVE' = isActive ? 'INACTIVE' : 'ACTIVE';
+  const actionLabel = isActive ? 'Deactivate' : 'Activate';
+
+  function handleConfirm() {
+    mutation.mutate(
+      { id: studentId, input: { status: targetStatus } },
+      {
+        onSuccess: () => {
+          toast.success(targetStatus === 'ACTIVE' ? 'Student activated.' : 'Student deactivated.');
+          setOpen(false);
+        },
+        onError: (err) => {
+          toast.error(parseApiError(err).message);
+        },
+      },
+    );
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger
+        type="button"
+        className={cn(buttonVariants({ variant: isActive ? 'destructive' : 'outline', size: 'sm' }))}
+      >
+        {isActive ? <XCircle /> : <CheckCircle2 />}
+        {actionLabel}
+      </DialogTrigger>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{actionLabel} this student?</DialogTitle>
+          <DialogDescription>
+            {isActive
+              ? 'The student will no longer generate future fee records until reactivated. Historical data remains visible.'
+              : 'The student will become eligible for fee generation again. Inactive months will not generate retroactive dues.'}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <DialogClose render={<Button type="button" variant="outline" />}>Cancel</DialogClose>
+          <Button
+            type="button"
+            variant={isActive ? 'destructive' : 'default'}
+            onClick={handleConfirm}
+            disabled={mutation.isPending}
+          >
+            {mutation.isPending ? 'Saving…' : actionLabel}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+===== StudentStatusBadge.tsx =====
+// src/components/admin/students/StudentStatusBadge.tsx
+//
+// Maps a student's user status to the shared Badge's variant + label.
+// Centralized here so the list table, detail profile card, and (in Batch 5)
+// the status-toggle confirm dialog all render status identically.
+
+import { Badge } from '@/components/ui/badge';
+import type { StudentStatus } from '@/frontend/types/student';
+
+interface StudentStatusBadgeProps {
+  status: StudentStatus;
+  className?: string;
+}
+
+type BadgeVariant = 'default' | 'secondary' | 'destructive';
+
+interface StatusConfigEntry {
+  label: string;
+  variant: BadgeVariant;
+}
+
+const STATUS_CONFIG: Record<StudentStatus, StatusConfigEntry> = {
+  ACTIVE: { label: 'Active', variant: 'default' },
+  INACTIVE: { label: 'Inactive', variant: 'secondary' },
+  SUSPENDED: { label: 'Suspended', variant: 'destructive' },
+};
+
+export function StudentStatusBadge({ status, className }: StudentStatusBadgeProps) {
+  const { label, variant } = STATUS_CONFIG[status];
+  return (
+    <Badge variant={variant} className={className}>
+      {label}
+    </Badge>
+  );
+}
+
+===== StudentTableRow.tsx =====
+// src/components/admin/students/StudentTableRow.tsx
+//
+// One row in the students table. Presentational only — no data fetching or
+// mutation logic. "View Details" is a plain next/link styled with
+// buttonVariants (not Button's render prop) — avoids any uncertainty around
+// composing base-ui primitives with next/link.
+
+import Link from 'next/link';
+import { format, parseISO } from 'date-fns';
+import { buttonVariants } from '@/components/ui/button';
+import { TableRow, TableCell } from '@/components/ui/table';
+import { Avatar } from '@/components/shared/Avatar';
+import { StudentStatusBadge } from './StudentStatusBadge';
+import { cn } from '@/frontend/utils/cn';
+import type { StudentListItem } from '@/frontend/types/student';
+
+interface StudentTableRowProps {
+  student: StudentListItem;
+}
+
+export function StudentTableRow({ student }: StudentTableRowProps) {
+  return (
+    <TableRow>
+      <TableCell>
+        <div className="flex items-center gap-3">
+          <Avatar gender={student.gender} name={student.fullName} size="sm" />
+          <div className="min-w-0">
+            <p className="truncate text-sm font-medium text-foreground">{student.fullName}</p>
+            <p className="truncate text-xs text-muted-foreground">@{student.user.username}</p>
+          </div>
+        </div>
+      </TableCell>
+      <TableCell>
+        {student.currentBatch ? (
+          <div>
+            <p className="text-sm text-foreground">{student.currentBatch.name}</p>
+            <p className="text-xs text-muted-foreground">{student.currentBatch.sport.name}</p>
+          </div>
+        ) : (
+          <span className="text-sm text-muted-foreground">No active batch</span>
+        )}
+      </TableCell>
+      <TableCell className="text-sm text-foreground">{student.phone}</TableCell>
+      <TableCell>
+        <StudentStatusBadge status={student.user.status} />
+      </TableCell>
+      <TableCell className="text-sm text-muted-foreground">
+        {format(parseISO(student.joiningDate), 'MMM d, yyyy')}
+      </TableCell>
+      <TableCell>
+        <Link
+          href={`/students/${student.id}`}
+          className={cn(buttonVariants({ variant: 'outline', size: 'sm' }))}
+        >
+          View Details
+        </Link>
+      </TableCell>
+    </TableRow>
+  );
+}
+
+===== TransferBatchAction.tsx =====
+// src/components/admin/students/TransferBatchAction.tsx
+//
+// Self-contained transfer control: trigger button + batch-select dialog +
+// mutation. The dropdown is populated via a minimal, scoped fetch
+// (useBatchOptions) — not the full Batch Management feature (Phase 5.4).
+// All authoritative validation (capacity, active status, sport status)
+// still happens server-side in transferStudentBatchService; client-side
+// filtering here only narrows the dropdown to plausible choices.
+//
+// DialogTrigger is styled directly with buttonVariants() rather than
+// composed via render={<Button .../>} — that render pattern is only
+// confirmed for DialogClose (dialog.tsx's own internal close button uses
+// it), not for DialogTrigger. Same proven-safe approach as StudentTableRow's
+// "View Details" link.
+
+'use client';
+
+import { useState } from 'react';
+import { toast } from 'sonner';
+import { ArrowLeftRight } from 'lucide-react';
+import {
+    Dialog,
+    DialogTrigger,
+    DialogContent,
+    DialogHeader,
+    DialogTitle,
+    DialogDescription,
+    DialogFooter,
+    DialogClose,
+} from '@/components/ui/dialog';
+import { Button, buttonVariants } from '@/components/ui/button';
+import {
+    Select,
+    SelectContent,
+    SelectItem,
+    SelectTrigger,
+    SelectValue,
+} from '@/components/ui/select';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { cn } from '@/frontend/utils/cn';
+import { useBatchOptions } from '@/hooks/useBatchOptions';
+import { useTransferStudentBatch } from '@/hooks/useTransferStudentBatch';
+import { parseApiError } from '@/frontend/utils/errors';
+import type { StudentDetail } from '@/frontend/types/student';
+
+interface TransferBatchActionProps {
+    student: StudentDetail;
+}
+
+export function TransferBatchAction({ student }: TransferBatchActionProps) {
+    const [open, setOpen] = useState(false);
+    const [selectedBatchId, setSelectedBatchId] = useState<string>('');
+    const [formError, setFormError] = useState<string | null>(null);
+
+    const { data, isPending: isLoadingBatches } = useBatchOptions(open);
+    const mutation = useTransferStudentBatch();
+
+    const currentBatchId = student.currentBatch?.id;
+
+    // Active batches with remaining capacity, excluding the student's current
+    // batch — a reasonable default list, not authoritative. The backend
+    // re-validates all of this on submit regardless.
+    const eligibleBatches = (data?.batches ?? []).filter(
+    (batch) =>
+      batch.isActive &&
+      batch.sport.isActive &&
+      batch.currentCount < batch.maxCapacity &&
+      batch.id !== currentBatchId,
+  );
+
+    function handleOpenChange(next: boolean) {
+        setOpen(next);
+        if (next) {
+            setSelectedBatchId('');
+            setFormError(null);
+        }
+    }
+
+    function handleConfirm() {
+        if (!selectedBatchId) {
+            setFormError('Select a batch to transfer to.');
+            return;
+        }
+
+        mutation.mutate(
+            { id: student.id, input: { batchId: Number(selectedBatchId) } },
+            {
+                onSuccess: () => {
+                    toast.success('Student transferred to new batch.');
+                    setOpen(false);
+                },
+                onError: (err) => {
+                    setFormError(parseApiError(err).message);
+                },
+            },
+        );
+    }
+
+    return (
+        <Dialog open={open} onOpenChange={handleOpenChange}>
+            <DialogTrigger type="button" className={cn(buttonVariants({ variant: 'outline', size: 'sm' }))}>
+                <ArrowLeftRight /> Transfer Batch
+            </DialogTrigger>
+            <DialogContent className="sm:max-w-md">
+                <DialogHeader>
+                    <DialogTitle>Transfer Batch</DialogTitle>
+                    <DialogDescription>
+                        {student.currentBatch
+                            ? `Currently in ${student.currentBatch.name} (${student.currentBatch.sport.name}).`
+                            : 'This student has no active batch assignment.'}
+                    </DialogDescription>
+                </DialogHeader>
+
+                <div className="space-y-4">
+                    {formError && (
+                        <Alert variant="destructive" role="alert" aria-live="assertive">
+                            <AlertDescription>{formError}</AlertDescription>
+                        </Alert>
+                    )}
+
+                    <Select
+                        value={selectedBatchId}
+                        onValueChange={(value) => {
+                            setSelectedBatchId(value ?? '');
+                            if (formError) setFormError(null);
+                        }}
+                        disabled={isLoadingBatches || mutation.isPending}
+                    >
+                        <SelectTrigger className="w-full" aria-label="Select target batch">
+                            <SelectValue placeholder={isLoadingBatches ? 'Loading batches…' : 'Select a batch'} />
+                        </SelectTrigger>
+                        <SelectContent>
+                            {eligibleBatches.length === 0 && !isLoadingBatches ? (
+                                <SelectItem value="__none__" disabled>
+                                    No eligible batches available
+                                </SelectItem>
+                            ) : (
+                                eligibleBatches.map((batch) => (
+                                    <SelectItem key={batch.id} value={String(batch.id)}>
+                                        {batch.name} · {batch.sport.name} ({batch.currentCount}/{batch.maxCapacity})
+                                    </SelectItem>
+                                ))
+                            )}
+                        </SelectContent>
+                    </Select>
+                </div>
+
+                <DialogFooter>
+                    <DialogClose render={<Button type="button" variant="outline" />}>Cancel</DialogClose>
+                    <Button
+                        type="button"
+                        onClick={handleConfirm}
+                        disabled={mutation.isPending || !selectedBatchId}
+                    >
+                        {mutation.isPending ? 'Transferring…' : 'Transfer'}
+                    </Button>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
+    );
+}
+
+===== StudentDetailSkeleton.tsx =====
+// src/components/admin/students/skeletons/StudentDetailSkeleton.tsx
+//
+// Whole-page loading placeholder for the student detail page, swapped in by
+// StudentDetailPageContent (Batch 4) while useStudent() is pending. Uses the
+// same ring/bg-card/rounded-xl classes as the real Card component (not
+// border-border) so the placeholder lines up pixel-for-pixel.
+
+import { Skeleton } from '@/components/shared/Skeleton';
+
+export function StudentDetailSkeleton() {
+  return (
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div className="rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+        <div className="flex items-center gap-3">
+          <Skeleton className="h-16 w-16 rounded-full" />
+          <div className="space-y-2">
+            <Skeleton className="h-5 w-40" />
+            <Skeleton className="h-4 w-24" />
+          </div>
+        </div>
+        <div className="mt-6 grid grid-cols-2 gap-4">
+          {Array.from({ length: 6 }, (_, i) => (
+            <div key={i} className="space-y-1.5">
+              <Skeleton className="h-3 w-16" />
+              <Skeleton className="h-4 w-24" />
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+        <Skeleton className="h-5 w-32" />
+        <div className="mt-4 space-y-2">
+          <Skeleton className="h-4 w-48" />
+          <Skeleton className="h-3 w-36" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+==================== SHARED COMPONENTS ====================
+
+===== AppShell.tsx =====
+'use client';
+
+import React, { useState } from 'react';
+import { Menu, X, LogOut, Bell } from 'lucide-react';
+import { useAuth } from '@/frontend/auth/context';
+import { Avatar } from '@/components/shared/Avatar';
+import { cn } from '@/frontend/utils/cn';
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+export interface NavItem {
+  label: string;
+  href: string;
+  icon: React.ReactNode;
+}
+
+interface AppShellProps {
+  /** Navigation items for the current portal's sidebar. */
+  navItems: NavItem[];
+  /** Currently active href — used to highlight the active nav item. */
+  activeHref?: string;
+  /** Portal name shown in the sidebar header (e.g. "Admin Portal"). */
+  portalName: string;
+  children: React.ReactNode;
+}
+
+// ---------------------------------------------------------------------------
+// AppShell
+// ---------------------------------------------------------------------------
+
+/**
+ * Common layout shell shared by Admin, Coach, and Student portals.
+ *
+ * Composes:
+ *   - Responsive sidebar (desktop: fixed left panel; mobile: slide-over drawer)
+ *   - Top header bar with portal name, notifications bell, and user menu
+ *   - Main content area
+ *   - Footer with club branding
+ *
+ * Portal layouts pass their own navItems and portalName — no role logic
+ * lives inside this component.
+ */
+export function AppShell({ navItems, activeHref, portalName, children }: AppShellProps) {
+  const { user, logout } = useAuth();
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  const sidebarContent = (
+    <div className="flex h-full flex-col">
+      {/* Sidebar header */}
+      <div className="flex h-16 shrink-0 items-center gap-3 border-b border-border px-4">
+        <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary">
+          <span className="text-sm font-bold text-primary-foreground">ASC</span>
+        </div>
+        <div className="min-w-0">
+          <p className="truncate text-sm font-semibold text-foreground">Arjuna Sports Club</p>
+          <p className="truncate text-xs text-muted-foreground">{portalName}</p>
+        </div>
+      </div>
+
+      {/* Navigation */}
+      <nav className="flex-1 overflow-y-auto px-3 py-4" aria-label={`${portalName} navigation`}>
+        <ul role="list" className="space-y-1">
+          {navItems.map((item) => {
+            const isActive = item.href === activeHref;
+            return (
+              <li key={item.href}>
+                <a
+                  href={item.href}
+                  className={cn(
+                    'group flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors',
+                    isActive
+                      ? 'bg-primary text-primary-foreground'
+                      : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
+                  )}
+                  aria-current={isActive ? 'page' : undefined}
+                  onClick={() => setSidebarOpen(false)}
+                >
+                  <span className="shrink-0 text-[1.1rem]" aria-hidden="true">
+                    {item.icon}
+                  </span>
+                  {item.label}
+                </a>
+              </li>
+            );
+          })}
+        </ul>
+      </nav>
+
+      {/* User info + logout at bottom of sidebar */}
+      <div className="shrink-0 border-t border-border p-3">
+        <div className="flex items-center gap-3 rounded-md p-2">
+          <Avatar size="sm" name={user?.username} />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-medium text-foreground">{user?.username}</p>
+            <p className="truncate text-xs text-muted-foreground capitalize">
+              {user?.role?.toLowerCase()}
+            </p>
+          </div>
+          <button
+            onClick={() => void logout()}
+            className="shrink-0 rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+            aria-label="Log out"
+            title="Log out"
+          >
+            <LogOut className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex h-screen overflow-hidden bg-background">
+      {/* ------------------------------------------------------------------ */}
+      {/* Desktop sidebar — always visible on lg+ */}
+      {/* ------------------------------------------------------------------ */}
+      <aside
+        className="hidden w-64 shrink-0 border-r border-border bg-card lg:flex lg:flex-col"
+        aria-label="Main sidebar"
+      >
+        {sidebarContent}
+      </aside>
+
+      {/* ------------------------------------------------------------------ */}
+      {/* Mobile sidebar — slide-over drawer */}
+      {/* ------------------------------------------------------------------ */}
+      {sidebarOpen && (
+        <>
+          {/* Backdrop */}
+          <div
+            className="fixed inset-0 z-40 bg-black/50 lg:hidden"
+            aria-hidden="true"
+            onClick={() => setSidebarOpen(false)}
+          />
+          {/* Drawer */}
+          <aside
+            className="fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r border-border bg-card lg:hidden"
+            aria-label="Mobile sidebar"
+          >
+            {/* Close button */}
+            <button
+              className="absolute right-3 top-3 rounded-md p-1.5 text-muted-foreground hover:bg-accent"
+              onClick={() => setSidebarOpen(false)}
+              aria-label="Close sidebar"
+            >
+              <X className="h-5 w-5" aria-hidden="true" />
+            </button>
+            {sidebarContent}
+          </aside>
+        </>
+      )}
+
+      {/* ------------------------------------------------------------------ */}
+      {/* Main area: header + content + footer */}
+      {/* ------------------------------------------------------------------ */}
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Top header */}
+        <header className="flex h-16 shrink-0 items-center gap-3 border-b border-border bg-card px-4 lg:px-6">
+          {/* Hamburger — mobile only */}
+          <button
+            className="rounded-md p-1.5 text-muted-foreground hover:bg-accent lg:hidden"
+            onClick={() => setSidebarOpen(true)}
+            aria-label="Open sidebar"
+          >
+            <Menu className="h-5 w-5" aria-hidden="true" />
+          </button>
+
+          {/* Portal name — desktop */}
+          <h1 className="hidden text-base font-semibold text-foreground lg:block">
+            {portalName}
+          </h1>
+
+          <div className="flex flex-1 items-center justify-end gap-2">
+            {/* Notifications bell — placeholder for Phase 5.2+ */}
+            <button
+              className="rounded-md p-1.5 text-muted-foreground hover:bg-accent"
+              aria-label="Notifications"
+            >
+              <Bell className="h-5 w-5" aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+
+        {/* Scrollable content area */}
+        <main
+          id="main-content"
+          className="flex-1 overflow-y-auto p-4 lg:p-6"
+          tabIndex={-1}
+        >
+          {children}
+        </main>
+
+        {/* Footer */}
+        <footer className="shrink-0 border-t border-border bg-card px-4 py-2 lg:px-6">
+          <p className="text-center text-xs text-muted-foreground">
+            Arjuna Sports Club · Sports | Spirit | Life
+          </p>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+===== Avatar.tsx =====
+import { cn } from '@/frontend/utils/cn';
+
+type Gender = 'MALE' | 'FEMALE';
+
+interface AvatarProps {
+  gender?: Gender;
+  name?: string;
+  size?: 'sm' | 'md' | 'lg' | 'xl';
+  className?: string;
+}
+
+const sizeClasses = {
+  sm: 'h-8 w-8 text-xs',
+  md: 'h-10 w-10 text-sm',
+  lg: 'h-12 w-12 text-base',
+  xl: 'h-16 w-16 text-lg',
+};
+
+const genderColors = {
+  MALE: 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-200',
+  FEMALE: 'bg-pink-100 text-pink-700 dark:bg-pink-900 dark:text-pink-200',
+  default: 'bg-muted text-muted-foreground',
+};
+
+/**
+ * Displays initials from the user's name with a gender-coded background.
+ * No photo uploads per FINAL_REQUIREMENTS v1.0.
+ */
+export function Avatar({ gender, name, size = 'md', className }: AvatarProps) {
+  const initials = getInitials(name);
+  const colorClass = gender ? genderColors[gender] : genderColors.default;
+
+  return (
+    <div
+      className={cn(
+        'flex shrink-0 items-center justify-center rounded-full font-medium',
+        sizeClasses[size],
+        colorClass,
+        className,
+      )}
+      aria-label={name ? `Avatar for ${name}` : 'User avatar'}
+    >
+      {initials}
+    </div>
+  );
+}
+
+function getInitials(name?: string): string {
+  if (!name) return '?';
+  const parts = name.trim().split(/\s+/);
+  if (parts.length === 1) return parts[0].charAt(0).toUpperCase();
+  return (parts[0].charAt(0) + parts[parts.length - 1].charAt(0)).toUpperCase();
+}
+
+===== ErrorBoundary.tsx =====
+// src/components/shared/ErrorBoundary.tsx
+
+'use client'
+
+import { Component, ReactNode } from 'react'
+
+interface Props {
+  children: ReactNode
+}
+
+interface State {
+  hasError: boolean
+}
+
+export default class ErrorBoundary extends Component<Props, State> {
+  constructor(props: Props) {
+    super(props)
+    this.state = { hasError: false }
+  }
+
+  static getDerivedStateFromError(): State {
+    return { hasError: true }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="flex items-center justify-center p-8">
+          <p className="text-destructive">Something went wrong. Please refresh the page.</p>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
+
+===== LoadingSpinner.tsx =====
+// src/components/shared/LoadingSpinner.tsx
+
+export default function LoadingSpinner() {
+  return (
+    <div className="flex items-center justify-center p-4">
+      <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
+    </div>
+  )
+}
+
+===== Logo.tsx =====
+// src/components/shared/Logo.tsx
+// ASC logo component — used across all portals
+
+import Image from 'next/image'
+
+interface LogoProps {
+  width?: number
+  height?: number
+  className?: string
+}
+
+export default function Logo({ width = 120, height = 60, className }: LogoProps) {
+  return (
+    <Image
+      src="/logo/asc_logo.png"
+      alt="Arjuna Sports Club"
+      width={width}
+      height={height}
+      className={className}
+      priority
+    />
+  )
+}
+
+===== PageLoader.tsx =====
+'use client';
+
+export function PageLoader() {
+  return (
+    <div
+      className="fixed inset-0 flex items-center justify-center bg-background"
+      role="status"
+      aria-label="Loading"
+    >
+      <div className="flex flex-col items-center gap-4">
+        {/* ASC monogram placeholder — replaced by actual logo asset */}
+        <div className="flex h-14 w-14 items-center justify-center rounded-xl bg-primary">
+          <span className="text-xl font-bold text-primary-foreground">ASC</span>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <span className="h-2 w-2 animate-bounce rounded-full bg-primary [animation-delay:-0.3s]" />
+          <span className="h-2 w-2 animate-bounce rounded-full bg-primary [animation-delay:-0.15s]" />
+          <span className="h-2 w-2 animate-bounce rounded-full bg-primary" />
+        </div>
+        <p className="text-sm text-muted-foreground">Loading Arjuna Sports Club</p>
+      </div>
+    </div>
+  );
+}
+
+===== Skeleton.tsx =====
+// src/components/shared/Skeleton.tsx
+//
+// No reusable Skeleton existed in the project (checked src/components
+// recursively, none found). This is a minimal generic primitive —
+// dashboard-specific compositions live in components/admin/dashboard/skeletons/.
+
+import { cn } from '@/frontend/utils/cn';
+
+interface SkeletonProps {
+  className?: string;
+}
+
+export function Skeleton({ className }: SkeletonProps) {
+  return (
+    <div
+      className={cn('animate-pulse rounded-md bg-muted', className)}
+      aria-hidden="true"
+    />
+  );
+}
+
+==================== UI COMPONENTS ====================
+
+===== alert.tsx =====
+import * as React from "react"
+import { cva, type VariantProps } from "class-variance-authority"
+
+import { cn } from "@/lib/utils"
+
+const alertVariants = cva(
+  "group/alert relative grid w-full gap-0.5 rounded-lg border px-2.5 py-2 text-left text-sm has-data-[slot=alert-action]:relative has-data-[slot=alert-action]:pr-18 has-[>svg]:grid-cols-[auto_1fr] has-[>svg]:gap-x-2 *:[svg]:row-span-2 *:[svg]:translate-y-0.5 *:[svg]:text-current *:[svg:not([class*='size-'])]:size-4",
+  {
+    variants: {
+      variant: {
+        default: "bg-card text-card-foreground",
+        destructive:
+          "bg-card text-destructive *:data-[slot=alert-description]:text-destructive/90 *:[svg]:text-current",
+      },
+    },
+    defaultVariants: {
+      variant: "default",
+    },
+  }
+)
+
+function Alert({
+  className,
+  variant,
+  ...props
+}: React.ComponentProps<"div"> & VariantProps<typeof alertVariants>) {
+  return (
+    <div
+      data-slot="alert"
+      role="alert"
+      className={cn(alertVariants({ variant }), className)}
+      {...props}
+    />
+  )
+}
+
+function AlertTitle({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="alert-title"
+      className={cn(
+        "font-medium group-has-[>svg]/alert:col-start-2 [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:text-foreground",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function AlertDescription({
+  className,
+  ...props
+}: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="alert-description"
+      className={cn(
+        "text-sm text-balance text-muted-foreground md:text-pretty [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:text-foreground [&_p:not(:last-child)]:mb-4",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function AlertAction({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="alert-action"
+      className={cn("absolute top-2 right-2", className)}
+      {...props}
+    />
+  )
+}
+
+export { Alert, AlertTitle, AlertDescription, AlertAction }
+
+===== badge.tsx =====
+import { mergeProps } from "@base-ui/react/merge-props"
+import { useRender } from "@base-ui/react/use-render"
+import { cva, type VariantProps } from "class-variance-authority"
+
+import { cn } from "@/lib/utils"
+
+const badgeVariants = cva(
+  "group/badge inline-flex h-5 w-fit shrink-0 items-center justify-center gap-1 overflow-hidden rounded-4xl border border-transparent px-2 py-0.5 text-xs font-medium whitespace-nowrap transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&>svg]:pointer-events-none [&>svg]:size-3!",
+  {
+    variants: {
+      variant: {
+        default: "bg-primary text-primary-foreground [a]:hover:bg-primary/80",
+        secondary:
+          "bg-secondary text-secondary-foreground [a]:hover:bg-secondary/80",
+        destructive:
+          "bg-destructive/10 text-destructive focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:focus-visible:ring-destructive/40 [a]:hover:bg-destructive/20",
+        outline:
+          "border-border text-foreground [a]:hover:bg-muted [a]:hover:text-muted-foreground",
+        ghost:
+          "hover:bg-muted hover:text-muted-foreground dark:hover:bg-muted/50",
+        link: "text-primary underline-offset-4 hover:underline",
+      },
+    },
+    defaultVariants: {
+      variant: "default",
+    },
+  }
+)
+
+function Badge({
+  className,
+  variant = "default",
+  render,
+  ...props
+}: useRender.ComponentProps<"span"> & VariantProps<typeof badgeVariants>) {
+  return useRender({
+    defaultTagName: "span",
+    props: mergeProps<"span">(
+      {
+        className: cn(badgeVariants({ variant }), className),
+      },
+      props
+    ),
+    render,
+    state: {
+      slot: "badge",
+      variant,
+    },
+  })
+}
+
+export { Badge, badgeVariants }
+
+===== button.tsx =====
+import { Button as ButtonPrimitive } from "@base-ui/react/button"
+import { cva, type VariantProps } from "class-variance-authority"
+
+import { cn } from "@/lib/utils"
+
+const buttonVariants = cva(
+  "group/button inline-flex shrink-0 items-center justify-center rounded-lg border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-all outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  {
+    variants: {
+      variant: {
+        default: "bg-primary text-primary-foreground hover:bg-primary/80",
+        outline:
+          "border-border bg-background hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
+        secondary:
+          "bg-secondary text-secondary-foreground hover:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_5%)] aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
+        ghost:
+          "hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50",
+        destructive:
+          "bg-destructive/10 text-destructive hover:bg-destructive/20 focus-visible:border-destructive/40 focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:hover:bg-destructive/30 dark:focus-visible:ring-destructive/40",
+        link: "text-primary underline-offset-4 hover:underline",
+      },
+      size: {
+        default:
+          "h-8 gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
+        xs: "h-6 gap-1 rounded-[min(var(--radius-md),10px)] px-2 text-xs in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3",
+        sm: "h-7 gap-1 rounded-[min(var(--radius-md),12px)] px-2.5 text-[0.8rem] in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3.5",
+        lg: "h-9 gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
+        icon: "size-8",
+        "icon-xs":
+          "size-6 rounded-[min(var(--radius-md),10px)] in-data-[slot=button-group]:rounded-lg [&_svg:not([class*='size-'])]:size-3",
+        "icon-sm":
+          "size-7 rounded-[min(var(--radius-md),12px)] in-data-[slot=button-group]:rounded-lg",
+        "icon-lg": "size-9",
+      },
+    },
+    defaultVariants: {
+      variant: "default",
+      size: "default",
+    },
+  }
+)
+
+function Button({
+  className,
+  variant = "default",
+  size = "default",
+  ...props
+}: ButtonPrimitive.Props & VariantProps<typeof buttonVariants>) {
+  return (
+    <ButtonPrimitive
+      data-slot="button"
+      className={cn(buttonVariants({ variant, size, className }))}
+      {...props}
+    />
+  )
+}
+
+export { Button, buttonVariants }
+
+===== card.tsx =====
+import * as React from "react"
+
+import { cn } from "@/lib/utils"
+
+function Card({
+  className,
+  size = "default",
+  ...props
+}: React.ComponentProps<"div"> & { size?: "default" | "sm" }) {
+  return (
+    <div
+      data-slot="card"
+      data-size={size}
+      className={cn(
+        "group/card flex flex-col gap-(--card-spacing) overflow-hidden rounded-xl bg-card py-(--card-spacing) text-sm text-card-foreground ring-1 ring-foreground/10 [--card-spacing:--spacing(4)] has-data-[slot=card-footer]:pb-0 has-[>img:first-child]:pt-0 data-[size=sm]:[--card-spacing:--spacing(3)] data-[size=sm]:has-data-[slot=card-footer]:pb-0 *:[img:first-child]:rounded-t-xl *:[img:last-child]:rounded-b-xl",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function CardHeader({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="card-header"
+      className={cn(
+        "group/card-header @container/card-header grid auto-rows-min items-start gap-1 rounded-t-xl px-(--card-spacing) has-data-[slot=card-action]:grid-cols-[1fr_auto] has-data-[slot=card-description]:grid-rows-[auto_auto] [.border-b]:pb-(--card-spacing)",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function CardTitle({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="card-title"
+      className={cn(
+        "font-heading text-base leading-snug font-medium group-data-[size=sm]/card:text-sm",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function CardDescription({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="card-description"
+      className={cn("text-sm text-muted-foreground", className)}
+      {...props}
+    />
+  )
+}
+
+function CardAction({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="card-action"
+      className={cn(
+        "col-start-2 row-span-2 row-start-1 self-start justify-self-end",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function CardContent({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="card-content"
+      className={cn("px-(--card-spacing)", className)}
+      {...props}
+    />
+  )
+}
+
+function CardFooter({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="card-footer"
+      className={cn(
+        "flex items-center rounded-b-xl border-t bg-muted/50 p-(--card-spacing)",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+export {
+  Card,
+  CardHeader,
+  CardFooter,
+  CardTitle,
+  CardAction,
+  CardDescription,
+  CardContent,
+}
+
+===== dialog.tsx =====
+"use client"
+
+import * as React from "react"
+import { Dialog as DialogPrimitive } from "@base-ui/react/dialog"
+
+import { cn } from "@/lib/utils"
+import { Button } from "@/components/ui/button"
+import { XIcon } from "lucide-react"
+
+function Dialog({ ...props }: DialogPrimitive.Root.Props) {
+  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+}
+
+function DialogTrigger({ ...props }: DialogPrimitive.Trigger.Props) {
+  return <DialogPrimitive.Trigger data-slot="dialog-trigger" {...props} />
+}
+
+function DialogPortal({ ...props }: DialogPrimitive.Portal.Props) {
+  return <DialogPrimitive.Portal data-slot="dialog-portal" {...props} />
+}
+
+function DialogClose({ ...props }: DialogPrimitive.Close.Props) {
+  return <DialogPrimitive.Close data-slot="dialog-close" {...props} />
+}
+
+function DialogOverlay({
+  className,
+  ...props
+}: DialogPrimitive.Backdrop.Props) {
+  return (
+    <DialogPrimitive.Backdrop
+      data-slot="dialog-overlay"
+      className={cn(
+        "fixed inset-0 isolate z-50 bg-black/10 duration-100 supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function DialogContent({
+  className,
+  children,
+  showCloseButton = true,
+  ...props
+}: DialogPrimitive.Popup.Props & {
+  showCloseButton?: boolean
+}) {
+  return (
+    <DialogPortal>
+      <DialogOverlay />
+      <DialogPrimitive.Popup
+        data-slot="dialog-content"
+        className={cn(
+          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-4 text-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          className
+        )}
+        {...props}
+      >
+        {children}
+        {showCloseButton && (
+          <DialogPrimitive.Close
+            data-slot="dialog-close"
+            render={
+              <Button
+                variant="ghost"
+                className="absolute top-2 right-2"
+                size="icon-sm"
+              />
+            }
+          >
+            <XIcon
+            />
+            <span className="sr-only">Close</span>
+          </DialogPrimitive.Close>
+        )}
+      </DialogPrimitive.Popup>
+    </DialogPortal>
+  )
+}
+
+function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="dialog-header"
+      className={cn("flex flex-col gap-2", className)}
+      {...props}
+    />
+  )
+}
+
+function DialogFooter({
+  className,
+  showCloseButton = false,
+  children,
+  ...props
+}: React.ComponentProps<"div"> & {
+  showCloseButton?: boolean
+}) {
+  return (
+    <div
+      data-slot="dialog-footer"
+      className={cn(
+        "-mx-4 -mb-4 flex flex-col-reverse gap-2 rounded-b-xl border-t bg-muted/50 p-4 sm:flex-row sm:justify-end",
+        className
+      )}
+      {...props}
+    >
+      {children}
+      {showCloseButton && (
+        <DialogPrimitive.Close render={<Button variant="outline" />}>
+          Close
+        </DialogPrimitive.Close>
+      )}
+    </div>
+  )
+}
+
+function DialogTitle({ className, ...props }: DialogPrimitive.Title.Props) {
+  return (
+    <DialogPrimitive.Title
+      data-slot="dialog-title"
+      className={cn(
+        "font-heading text-base leading-none font-medium",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function DialogDescription({
+  className,
+  ...props
+}: DialogPrimitive.Description.Props) {
+  return (
+    <DialogPrimitive.Description
+      data-slot="dialog-description"
+      className={cn(
+        "text-sm text-muted-foreground *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+export {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogOverlay,
+  DialogPortal,
+  DialogTitle,
+  DialogTrigger,
+}
+
+===== dropdown-menu.tsx =====
+"use client"
+
+import * as React from "react"
+import { Menu as MenuPrimitive } from "@base-ui/react/menu"
+
+import { cn } from "@/lib/utils"
+import { ChevronRightIcon, CheckIcon } from "lucide-react"
+
+function DropdownMenu({ ...props }: MenuPrimitive.Root.Props) {
+  return <MenuPrimitive.Root data-slot="dropdown-menu" {...props} />
+}
+
+function DropdownMenuPortal({ ...props }: MenuPrimitive.Portal.Props) {
+  return <MenuPrimitive.Portal data-slot="dropdown-menu-portal" {...props} />
+}
+
+function DropdownMenuTrigger({ ...props }: MenuPrimitive.Trigger.Props) {
+  return <MenuPrimitive.Trigger data-slot="dropdown-menu-trigger" {...props} />
+}
+
+function DropdownMenuContent({
+  align = "start",
+  alignOffset = 0,
+  side = "bottom",
+  sideOffset = 4,
+  className,
+  ...props
+}: MenuPrimitive.Popup.Props &
+  Pick<
+    MenuPrimitive.Positioner.Props,
+    "align" | "alignOffset" | "side" | "sideOffset"
+  >) {
+  return (
+    <MenuPrimitive.Portal>
+      <MenuPrimitive.Positioner
+        className="isolate z-50 outline-none"
+        align={align}
+        alignOffset={alignOffset}
+        side={side}
+        sideOffset={sideOffset}
+      >
+        <MenuPrimitive.Popup
+          data-slot="dropdown-menu-content"
+          className={cn("z-50 max-h-(--available-height) w-(--anchor-width) min-w-32 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:overflow-hidden data-closed:fade-out-0 data-closed:zoom-out-95", className )}
+          {...props}
+        />
+      </MenuPrimitive.Positioner>
+    </MenuPrimitive.Portal>
+  )
+}
+
+function DropdownMenuGroup({ ...props }: MenuPrimitive.Group.Props) {
+  return <MenuPrimitive.Group data-slot="dropdown-menu-group" {...props} />
+}
+
+function DropdownMenuLabel({
+  className,
+  inset,
+  ...props
+}: MenuPrimitive.GroupLabel.Props & {
+  inset?: boolean
+}) {
+  return (
+    <MenuPrimitive.GroupLabel
+      data-slot="dropdown-menu-label"
+      data-inset={inset}
+      className={cn(
+        "px-1.5 py-1 text-xs font-medium text-muted-foreground data-inset:pl-7",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function DropdownMenuItem({
+  className,
+  inset,
+  variant = "default",
+  ...props
+}: MenuPrimitive.Item.Props & {
+  inset?: boolean
+  variant?: "default" | "destructive"
+}) {
+  return (
+    <MenuPrimitive.Item
+      data-slot="dropdown-menu-item"
+      data-inset={inset}
+      data-variant={variant}
+      className={cn(
+        "group/dropdown-menu-item relative flex cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-7 data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[variant=destructive]:*:[svg]:text-destructive",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function DropdownMenuSub({ ...props }: MenuPrimitive.SubmenuRoot.Props) {
+  return <MenuPrimitive.SubmenuRoot data-slot="dropdown-menu-sub" {...props} />
+}
+
+function DropdownMenuSubTrigger({
+  className,
+  inset,
+  children,
+  ...props
+}: MenuPrimitive.SubmenuTrigger.Props & {
+  inset?: boolean
+}) {
+  return (
+    <MenuPrimitive.SubmenuTrigger
+      data-slot="dropdown-menu-sub-trigger"
+      data-inset={inset}
+      className={cn(
+        "flex cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-7 data-popup-open:bg-accent data-popup-open:text-accent-foreground data-open:bg-accent data-open:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        className
+      )}
+      {...props}
+    >
+      {children}
+      <ChevronRightIcon className="ml-auto" />
+    </MenuPrimitive.SubmenuTrigger>
+  )
+}
+
+function DropdownMenuSubContent({
+  align = "start",
+  alignOffset = -3,
+  side = "right",
+  sideOffset = 0,
+  className,
+  ...props
+}: React.ComponentProps<typeof DropdownMenuContent>) {
+  return (
+    <DropdownMenuContent
+      data-slot="dropdown-menu-sub-content"
+      className={cn("w-auto min-w-[96px] rounded-lg bg-popover p-1 text-popover-foreground shadow-lg ring-1 ring-foreground/10 duration-100 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95", className )}
+      align={align}
+      alignOffset={alignOffset}
+      side={side}
+      sideOffset={sideOffset}
+      {...props}
+    />
+  )
+}
+
+function DropdownMenuCheckboxItem({
+  className,
+  children,
+  checked,
+  inset,
+  ...props
+}: MenuPrimitive.CheckboxItem.Props & {
+  inset?: boolean
+}) {
+  return (
+    <MenuPrimitive.CheckboxItem
+      data-slot="dropdown-menu-checkbox-item"
+      data-inset={inset}
+      className={cn(
+        "relative flex cursor-default items-center gap-1.5 rounded-md py-1 pr-8 pl-1.5 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground focus:**:text-accent-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        className
+      )}
+      checked={checked}
+      {...props}
+    >
+      <span
+        className="pointer-events-none absolute right-2 flex items-center justify-center"
+        data-slot="dropdown-menu-checkbox-item-indicator"
+      >
+        <MenuPrimitive.CheckboxItemIndicator>
+          <CheckIcon
+          />
+        </MenuPrimitive.CheckboxItemIndicator>
+      </span>
+      {children}
+    </MenuPrimitive.CheckboxItem>
+  )
+}
+
+function DropdownMenuRadioGroup({ ...props }: MenuPrimitive.RadioGroup.Props) {
+  return (
+    <MenuPrimitive.RadioGroup
+      data-slot="dropdown-menu-radio-group"
+      {...props}
+    />
+  )
+}
+
+function DropdownMenuRadioItem({
+  className,
+  children,
+  inset,
+  ...props
+}: MenuPrimitive.RadioItem.Props & {
+  inset?: boolean
+}) {
+  return (
+    <MenuPrimitive.RadioItem
+      data-slot="dropdown-menu-radio-item"
+      data-inset={inset}
+      className={cn(
+        "relative flex cursor-default items-center gap-1.5 rounded-md py-1 pr-8 pl-1.5 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground focus:**:text-accent-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        className
+      )}
+      {...props}
+    >
+      <span
+        className="pointer-events-none absolute right-2 flex items-center justify-center"
+        data-slot="dropdown-menu-radio-item-indicator"
+      >
+        <MenuPrimitive.RadioItemIndicator>
+          <CheckIcon
+          />
+        </MenuPrimitive.RadioItemIndicator>
+      </span>
+      {children}
+    </MenuPrimitive.RadioItem>
+  )
+}
+
+function DropdownMenuSeparator({
+  className,
+  ...props
+}: MenuPrimitive.Separator.Props) {
+  return (
+    <MenuPrimitive.Separator
+      data-slot="dropdown-menu-separator"
+      className={cn("-mx-1 my-1 h-px bg-border", className)}
+      {...props}
+    />
+  )
+}
+
+function DropdownMenuShortcut({
+  className,
+  ...props
+}: React.ComponentProps<"span">) {
+  return (
+    <span
+      data-slot="dropdown-menu-shortcut"
+      className={cn(
+        "ml-auto text-xs tracking-widest text-muted-foreground group-focus/dropdown-menu-item:text-accent-foreground",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+export {
+  DropdownMenu,
+  DropdownMenuPortal,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuLabel,
+  DropdownMenuItem,
+  DropdownMenuCheckboxItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
+  DropdownMenuSub,
+  DropdownMenuSubTrigger,
+  DropdownMenuSubContent,
+}
+
+===== input.tsx =====
+import * as React from "react"
+import { Input as InputPrimitive } from "@base-ui/react/input"
+
+import { cn } from "@/lib/utils"
+
+function Input({ className, type, ...props }: React.ComponentProps<"input">) {
+  return (
+    <InputPrimitive
+      type={type}
+      data-slot="input"
+      className={cn(
+        "h-8 w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 py-1 text-base transition-colors outline-none file:inline-flex file:h-6 file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-input/50 disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 dark:disabled:bg-input/80 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+export { Input }
+
+===== label.tsx =====
+"use client"
+
+import * as React from "react"
+
+import { cn } from "@/lib/utils"
+
+function Label({ className, ...props }: React.ComponentProps<"label">) {
+  return (
+    <label
+      data-slot="label"
+      className={cn(
+        "flex items-center gap-2 text-sm leading-none font-medium select-none group-data-[disabled=true]:pointer-events-none group-data-[disabled=true]:opacity-50 peer-disabled:cursor-not-allowed peer-disabled:opacity-50",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+export { Label }
+
+===== select.tsx =====
+"use client"
+
+import * as React from "react"
+import { Select as SelectPrimitive } from "@base-ui/react/select"
+
+import { cn } from "@/lib/utils"
+import { ChevronDownIcon, CheckIcon, ChevronUpIcon } from "lucide-react"
+
+const Select = SelectPrimitive.Root
+
+function SelectGroup({ className, ...props }: SelectPrimitive.Group.Props) {
+  return (
+    <SelectPrimitive.Group
+      data-slot="select-group"
+      className={cn("scroll-my-1 p-1", className)}
+      {...props}
+    />
+  )
+}
+
+function SelectValue({ className, ...props }: SelectPrimitive.Value.Props) {
+  return (
+    <SelectPrimitive.Value
+      data-slot="select-value"
+      className={cn("flex flex-1 text-left", className)}
+      {...props}
+    />
+  )
+}
+
+function SelectTrigger({
+  className,
+  size = "default",
+  children,
+  ...props
+}: SelectPrimitive.Trigger.Props & {
+  size?: "sm" | "default"
+}) {
+  return (
+    <SelectPrimitive.Trigger
+      data-slot="select-trigger"
+      data-size={size}
+      className={cn(
+        "flex w-fit items-center justify-between gap-1.5 rounded-lg border border-input bg-transparent py-2 pr-2 pl-2.5 text-sm whitespace-nowrap transition-colors outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 data-placeholder:text-muted-foreground data-[size=default]:h-8 data-[size=sm]:h-7 data-[size=sm]:rounded-[min(var(--radius-md),10px)] *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-1.5 dark:bg-input/30 dark:hover:bg-input/50 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        className
+      )}
+      {...props}
+    >
+      {children}
+      <SelectPrimitive.Icon
+        render={
+          <ChevronDownIcon className="pointer-events-none size-4 text-muted-foreground" />
+        }
+      />
+    </SelectPrimitive.Trigger>
+  )
+}
+
+function SelectContent({
+  className,
+  children,
+  side = "bottom",
+  sideOffset = 4,
+  align = "center",
+  alignOffset = 0,
+  alignItemWithTrigger = true,
+  ...props
+}: SelectPrimitive.Popup.Props &
+  Pick<
+    SelectPrimitive.Positioner.Props,
+    "align" | "alignOffset" | "side" | "sideOffset" | "alignItemWithTrigger"
+  >) {
+  return (
+    <SelectPrimitive.Portal>
+      <SelectPrimitive.Positioner
+        side={side}
+        sideOffset={sideOffset}
+        align={align}
+        alignOffset={alignOffset}
+        alignItemWithTrigger={alignItemWithTrigger}
+        className="isolate z-50"
+      >
+        <SelectPrimitive.Popup
+          data-slot="select-content"
+          data-align-trigger={alignItemWithTrigger}
+          className={cn("relative isolate z-50 max-h-(--available-height) w-(--anchor-width) min-w-36 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 data-[align-trigger=true]:animate-none data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95", className )}
+          {...props}
+        >
+          <SelectScrollUpButton />
+          <SelectPrimitive.List>{children}</SelectPrimitive.List>
+          <SelectScrollDownButton />
+        </SelectPrimitive.Popup>
+      </SelectPrimitive.Positioner>
+    </SelectPrimitive.Portal>
+  )
+}
+
+function SelectLabel({
+  className,
+  ...props
+}: SelectPrimitive.GroupLabel.Props) {
+  return (
+    <SelectPrimitive.GroupLabel
+      data-slot="select-label"
+      className={cn("px-1.5 py-1 text-xs text-muted-foreground", className)}
+      {...props}
+    />
+  )
+}
+
+function SelectItem({
+  className,
+  children,
+  ...props
+}: SelectPrimitive.Item.Props) {
+  return (
+    <SelectPrimitive.Item
+      data-slot="select-item"
+      className={cn(
+        "relative flex w-full cursor-default items-center gap-1.5 rounded-md py-1 pr-8 pl-1.5 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2",
+        className
+      )}
+      {...props}
+    >
+      <SelectPrimitive.ItemText className="flex flex-1 shrink-0 gap-2 whitespace-nowrap">
+        {children}
+      </SelectPrimitive.ItemText>
+      <SelectPrimitive.ItemIndicator
+        render={
+          <span className="pointer-events-none absolute right-2 flex size-4 items-center justify-center" />
+        }
+      >
+        <CheckIcon className="pointer-events-none" />
+      </SelectPrimitive.ItemIndicator>
+    </SelectPrimitive.Item>
+  )
+}
+
+function SelectSeparator({
+  className,
+  ...props
+}: SelectPrimitive.Separator.Props) {
+  return (
+    <SelectPrimitive.Separator
+      data-slot="select-separator"
+      className={cn("pointer-events-none -mx-1 my-1 h-px bg-border", className)}
+      {...props}
+    />
+  )
+}
+
+function SelectScrollUpButton({
+  className,
+  ...props
+}: React.ComponentProps<typeof SelectPrimitive.ScrollUpArrow>) {
+  return (
+    <SelectPrimitive.ScrollUpArrow
+      data-slot="select-scroll-up-button"
+      className={cn(
+        "top-0 z-10 flex w-full cursor-default items-center justify-center bg-popover py-1 [&_svg:not([class*='size-'])]:size-4",
+        className
+      )}
+      {...props}
+    >
+      <ChevronUpIcon
+      />
+    </SelectPrimitive.ScrollUpArrow>
+  )
+}
+
+function SelectScrollDownButton({
+  className,
+  ...props
+}: React.ComponentProps<typeof SelectPrimitive.ScrollDownArrow>) {
+  return (
+    <SelectPrimitive.ScrollDownArrow
+      data-slot="select-scroll-down-button"
+      className={cn(
+        "bottom-0 z-10 flex w-full cursor-default items-center justify-center bg-popover py-1 [&_svg:not([class*='size-'])]:size-4",
+        className
+      )}
+      {...props}
+    >
+      <ChevronDownIcon
+      />
+    </SelectPrimitive.ScrollDownArrow>
+  )
+}
+
+export {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectScrollDownButton,
+  SelectScrollUpButton,
+  SelectSeparator,
+  SelectTrigger,
+  SelectValue,
+}
+
+===== separator.tsx =====
+"use client"
+
+import { Separator as SeparatorPrimitive } from "@base-ui/react/separator"
+
+import { cn } from "@/lib/utils"
+
+function Separator({
+  className,
+  orientation = "horizontal",
+  ...props
+}: SeparatorPrimitive.Props) {
+  return (
+    <SeparatorPrimitive
+      data-slot="separator"
+      orientation={orientation}
+      className={cn(
+        "shrink-0 bg-border data-horizontal:h-px data-horizontal:w-full data-vertical:w-px data-vertical:self-stretch",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+export { Separator }
+
+===== sonner.tsx =====
+"use client"
+
+import { useTheme } from "next-themes"
+import { Toaster as Sonner, type ToasterProps } from "sonner"
+import { CircleCheckIcon, InfoIcon, TriangleAlertIcon, OctagonXIcon, Loader2Icon } from "lucide-react"
+
+const Toaster = ({ ...props }: ToasterProps) => {
+  const { theme = "system" } = useTheme()
+
+  return (
+    <Sonner
+      theme={theme as ToasterProps["theme"]}
+      className="toaster group"
+      icons={{
+        success: (
+          <CircleCheckIcon className="size-4" />
+        ),
+        info: (
+          <InfoIcon className="size-4" />
+        ),
+        warning: (
+          <TriangleAlertIcon className="size-4" />
+        ),
+        error: (
+          <OctagonXIcon className="size-4" />
+        ),
+        loading: (
+          <Loader2Icon className="size-4 animate-spin" />
+        ),
+      }}
+      style={
+        {
+          "--normal-bg": "var(--popover)",
+          "--normal-text": "var(--popover-foreground)",
+          "--normal-border": "var(--border)",
+          "--border-radius": "var(--radius)",
+        } as React.CSSProperties
+      }
+      toastOptions={{
+        classNames: {
+          toast: "cn-toast",
+        },
+      }}
+      {...props}
+    />
+  )
+}
+
+export { Toaster }
+
+===== table.tsx =====
+"use client"
+
+import * as React from "react"
+
+import { cn } from "@/lib/utils"
+
+function Table({ className, ...props }: React.ComponentProps<"table">) {
+  return (
+    <div
+      data-slot="table-container"
+      className="relative w-full overflow-x-auto"
+    >
+      <table
+        data-slot="table"
+        className={cn("w-full caption-bottom text-sm", className)}
+        {...props}
+      />
+    </div>
+  )
+}
+
+function TableHeader({ className, ...props }: React.ComponentProps<"thead">) {
+  return (
+    <thead
+      data-slot="table-header"
+      className={cn("[&_tr]:border-b", className)}
+      {...props}
+    />
+  )
+}
+
+function TableBody({ className, ...props }: React.ComponentProps<"tbody">) {
+  return (
+    <tbody
+      data-slot="table-body"
+      className={cn("[&_tr:last-child]:border-0", className)}
+      {...props}
+    />
+  )
+}
+
+function TableFooter({ className, ...props }: React.ComponentProps<"tfoot">) {
+  return (
+    <tfoot
+      data-slot="table-footer"
+      className={cn(
+        "border-t bg-muted/50 font-medium [&>tr]:last:border-b-0",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
+  return (
+    <tr
+      data-slot="table-row"
+      className={cn(
+        "border-b transition-colors hover:bg-muted/50 has-aria-expanded:bg-muted/50 data-[state=selected]:bg-muted",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function TableHead({ className, ...props }: React.ComponentProps<"th">) {
+  return (
+    <th
+      data-slot="table-head"
+      className={cn(
+        "h-10 px-2 text-left align-middle font-medium whitespace-nowrap text-foreground [&:has([role=checkbox])]:pr-0",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function TableCell({ className, ...props }: React.ComponentProps<"td">) {
+  return (
+    <td
+      data-slot="table-cell"
+      className={cn(
+        "p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function TableCaption({
+  className,
+  ...props
+}: React.ComponentProps<"caption">) {
+  return (
+    <caption
+      data-slot="table-caption"
+      className={cn("mt-4 text-sm text-muted-foreground", className)}
+      {...props}
+    />
+  )
+}
+
+export {
+  Table,
+  TableHeader,
+  TableBody,
+  TableFooter,
+  TableHead,
+  TableRow,
+  TableCell,
+  TableCaption,
+}
+
+==================== STUDENT ROUTES (REFERENCE) ====================
+D:\ascms\src\app\(admin)\students\[id]
+D:\ascms\src\app\(admin)\students\page.tsx
+D:\ascms\src\app\(admin)\students\[id]\page.tsx
