@@ -42,4 +42,4 @@ coverage/
 *.tsbuildinfo
 
 # Misc
-.vercel
+.vercel_export_*.txt
