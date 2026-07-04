@@ -9,7 +9,11 @@ import {
   Calendar,
   CreditCard,
   Receipt,
-  BarChart2,
+  TrendingUp,
+  GraduationCap,
+  LayoutGrid,
+  Wallet,
+  FileText,
   Settings,
 } from 'lucide-react';
 import { AppShell, type NavItem } from '@/components/shared/AppShell';
@@ -25,7 +29,11 @@ const NAV_ITEMS: NavItem[] = [
   { label: 'Batches', href: '/batches', icon: <Calendar className="h-4 w-4" /> },
   { label: 'Fee Management', href: '/fees', icon: <CreditCard className="h-4 w-4" /> },
   { label: 'Payments & Receipts', href: '/payments', icon: <Receipt className="h-4 w-4" /> },
-  { label: 'Reports', href: '/reports', icon: <BarChart2 className="h-4 w-4" /> },
+  { label: 'Financial Report', href: '/reports/financial', icon: <TrendingUp className="h-4 w-4" /> },
+  { label: 'Student Report', href: '/reports/students', icon: <GraduationCap className="h-4 w-4" /> },
+  { label: 'Batch Report', href: '/reports/batches', icon: <LayoutGrid className="h-4 w-4" /> },
+  { label: 'Payment Report', href: '/reports/payments', icon: <Wallet className="h-4 w-4" /> },
+  { label: 'Receipt Report', href: '/reports/receipts', icon: <FileText className="h-4 w-4" /> },
   { label: 'Settings', href: '/settings', icon: <Settings className="h-4 w-4" /> },
 ];
 
