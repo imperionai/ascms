@@ -15,6 +15,7 @@ import {
   Wallet,
   FileText,
   Settings,
+  ClipboardList, // ← added: icon for the new Registrations nav item
 } from 'lucide-react';
 import { AppShell, type NavItem } from '@/components/shared/AppShell';
 import ErrorBoundary from '@/components/shared/ErrorBoundary';
@@ -27,6 +28,7 @@ const NAV_ITEMS: NavItem[] = [
   { label: 'Coaches', href: '/coaches', icon: <UserCog className="h-4 w-4" /> },
   { label: 'Sports', href: '/sports', icon: <Dumbbell className="h-4 w-4" /> },
   { label: 'Batches', href: '/batches', icon: <Calendar className="h-4 w-4" /> },
+  { label: 'Registrations', href: '/registrations', icon: <ClipboardList className="h-4 w-4" /> }, // ← added
   { label: 'Fee Management', href: '/fees', icon: <CreditCard className="h-4 w-4" /> },
   { label: 'Payments & Receipts', href: '/payments', icon: <Receipt className="h-4 w-4" /> },
   { label: 'Financial Report', href: '/reports/financial', icon: <TrendingUp className="h-4 w-4" /> },

@@ -23,11 +23,16 @@ const REFRESH_COOKIE_NAME = 'ascms_refresh_token'
 
 // Routes that never require authentication
 const PUBLIC_ROUTES = [
+  '/',
   '/login',
   '/maintenance',
+  '/register',
   '/api/health',
   '/api/auth/login',
   '/api/auth/refresh',
+  '/api/registration/submit',
+  '/api/public/sports',
+  '/api/public/batches',
 ]
 
 // Route prefix to required role mapping — applies to /api/* only
@@ -47,7 +52,15 @@ export async function proxy(request: NextRequest) {
   }
 
   // ── 1. Allow public routes ──────────────────────────────────────────
-  if (PUBLIC_ROUTES.some((route) => pathname.startsWith(route))) {
+  // '/' must be an EXACT match, not a prefix match — every pathname in
+  // the app starts with '/', so pathname.startsWith('/') would match
+  // everything and disable auth entirely. Every other entry here keeps
+  // prefix matching as before.
+  const isPublicRoute = PUBLIC_ROUTES.some((route) =>
+    route === '/' ? pathname === '/' : pathname.startsWith(route)
+  )
+
+  if (isPublicRoute) {
     return NextResponse.next()
   }
 
