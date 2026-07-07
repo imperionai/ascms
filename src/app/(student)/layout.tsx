@@ -1,7 +1,7 @@
 'use client';
 
 import { usePathname } from 'next/navigation';
-import { LayoutDashboard, CreditCard, Receipt, TrendingUp } from 'lucide-react';
+import { LayoutDashboard, CreditCard, Wallet, Receipt, TrendingUp } from 'lucide-react';
 import { AppShell, type NavItem } from '@/components/shared/AppShell';
 import ErrorBoundary from '@/components/shared/ErrorBoundary';
 import { PageLoader } from '@/components/shared/PageLoader';
@@ -10,10 +10,11 @@ import { useRoleGuard } from '@/frontend/auth/hooks';
 const NAV_ITEMS: NavItem[] = [
   {
     label: 'Dashboard',
-    href: '/student-dashboard',
+    href: '/student/dashboard',
     icon: <LayoutDashboard className="h-4 w-4" />,
   },
   { label: 'My Fees', href: '/student/fees', icon: <CreditCard className="h-4 w-4" /> },
+  { label: 'My Payments', href: '/student/payments', icon: <Wallet className="h-4 w-4" /> },
   { label: 'Receipts', href: '/student/receipts', icon: <Receipt className="h-4 w-4" /> },
   {
     label: 'Performance',
