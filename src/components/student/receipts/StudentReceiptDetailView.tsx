@@ -1,4 +1,4 @@
-// src/components/student/receipts/StudentReceiptDetailView.tsx
+﻿// src/components/student/receipts/StudentReceiptDetailView.tsx
 //
 // Single owner of useMyReceiptDetail(id) for the receipt detail page.
 // Displays every field confirmed from source (Phase 6.2 Decision #4):
@@ -8,7 +8,8 @@
 
 'use client';
 
-import { Download, RefreshCw } from 'lucide-react';
+import { Download, RefreshCw, Share2 } from 'lucide-react';
+import { shareReceiptPdf } from '@/frontend/utils/shareReceipt';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -93,11 +94,30 @@ export function StudentReceiptDetailView({ id }: StudentReceiptDetailViewProps) 
         <CardHeader>
           <CardTitle>{receipt.receiptNumber}</CardTitle>
           <CardAction>
-            {/* Inert placeholder -- wired in Phase 7.1 */}
-            <Button type="button" variant="outline" size="sm" disabled title="Available in Phase 7.1">
-              <Download />
-              Download PDF
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!receipt.pdfUrl}
+                onClick={() => receipt.pdfUrl && window.open(receipt.pdfUrl, '_blank', 'noopener,noreferrer')}
+                title={receipt.pdfUrl ? 'Download receipt PDF' : 'PDF not yet available for this receipt'}
+              >
+                <Download />
+                Download PDF
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!receipt.pdfUrl}
+                onClick={() => receipt.pdfUrl && shareReceiptPdf(receipt.pdfUrl, receipt.receiptNumber)}
+                title={receipt.pdfUrl ? 'Share receipt' : 'PDF not yet available for this receipt'}
+                aria-label="Manual share"
+              >
+                <Share2 />
+              </Button>
+            </div>
           </CardAction>
         </CardHeader>
         <CardContent className="space-y-4">

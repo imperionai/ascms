@@ -1,4 +1,4 @@
-// src/components/student/receipts/StudentReceiptTableRow.tsx
+﻿// src/components/student/receipts/StudentReceiptTableRow.tsx
 //
 // One row in the student's own receipt list. Presentational only.
 // Download button is inert/disabled -- mirrors the admin ReceiptTableRow
@@ -6,13 +6,14 @@
 // WhatsApp share actions).
 
 import Link from 'next/link';
-import { Download } from 'lucide-react';
+import { Download, Share2 } from 'lucide-react';
 import { TableRow, TableCell } from '@/components/ui/table';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { CurrencyValue } from '@/components/admin/dashboard/CurrencyValue';
 import { cn } from '@/frontend/utils/cn';
 import type { StudentReceiptSummary } from '@/frontend/types/student-receipt';
+import { shareReceiptPdf } from '@/frontend/utils/shareReceipt';
 
 interface StudentReceiptTableRowProps {
   receipt: StudentReceiptSummary;
@@ -60,9 +61,27 @@ export function StudentReceiptTableRow({ receipt }: StudentReceiptTableRowProps)
           >
             View
           </Link>
-          {/* Inert placeholder -- wired in Phase 7.1 */}
-          <Button type="button" variant="outline" size="sm" disabled title="Available in Phase 7.1">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={!receipt.pdfUrl}
+            onClick={() => receipt.pdfUrl && window.open(receipt.pdfUrl, '_blank', 'noopener,noreferrer')}
+            title={receipt.pdfUrl ? 'Download receipt PDF' : 'PDF not yet available for this receipt'}
+            aria-label="Download PDF"
+          >
             <Download />
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={!receipt.pdfUrl}
+            onClick={() => receipt.pdfUrl && shareReceiptPdf(receipt.pdfUrl, receipt.receiptNumber)}
+            title={receipt.pdfUrl ? 'Share receipt' : 'PDF not yet available for this receipt'}
+            aria-label="Manual share"
+          >
+            <Share2 />
           </Button>
         </div>
       </TableCell>

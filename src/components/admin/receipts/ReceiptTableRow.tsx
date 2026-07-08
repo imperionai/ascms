@@ -1,4 +1,4 @@
-// src/components/admin/receipts/ReceiptTableRow.tsx
+﻿// src/components/admin/receipts/ReceiptTableRow.tsx
 //
 // One row in the receipts table. Presentational, props-driven — no data
 // fetching, no mutation.
@@ -20,6 +20,7 @@ import { TableRow, TableCell } from '@/components/ui/table';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import type { ReceiptListItem } from '@/frontend/types/receipt';
+import { shareReceiptPdf } from '@/frontend/utils/shareReceipt';
 
 interface ReceiptTableRowProps {
   receipt: ReceiptListItem;
@@ -59,8 +60,9 @@ export function ReceiptTableRow({ receipt }: ReceiptTableRowProps) {
             type="button"
             variant="outline"
             size="sm"
-            disabled
-            title={PLACEHOLDER_TITLE}
+            disabled={!receipt.pdfUrl}
+            onClick={() => receipt.pdfUrl && window.open(receipt.pdfUrl, '_blank', 'noopener,noreferrer')}
+            title={receipt.pdfUrl ? 'Download receipt PDF' : 'PDF not yet available for this receipt'}
             aria-label="Download PDF"
           >
             <Download />
@@ -69,8 +71,9 @@ export function ReceiptTableRow({ receipt }: ReceiptTableRowProps) {
             type="button"
             variant="outline"
             size="sm"
-            disabled
-            title={PLACEHOLDER_TITLE}
+            disabled={!receipt.pdfUrl}
+            onClick={() => receipt.pdfUrl && shareReceiptPdf(receipt.pdfUrl, receipt.receiptNumber)}
+            title={receipt.pdfUrl ? 'Share receipt' : 'PDF not yet available for this receipt'}
             aria-label="Manual share"
           >
             <Share2 />
