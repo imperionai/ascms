@@ -1,7 +1,7 @@
 // src/frontend/api/studentPortal.ts
 //
 // API layer for the Student Portal (student viewing/managing their own
-// fees, payments, and receipts). Kept separate from
+// fees, payments, receipts, and performance history). Kept separate from
 // src/frontend/api/student.ts, which is ADMIN-side Student Management —
 // different actor, different route group. Mirrors coachPortal.ts in
 // shape and conventions.
@@ -13,12 +13,12 @@
 //   GET  /api/student/fees
 //   GET  /api/student/receipts
 //   GET  /api/student/receipts/[id]
+//   GET  /api/student/performance
 //   POST /api/student/payments/create-order
 //   POST /api/student/payments/verify
 //
-// Deliberately excluded, per confirmed Phase 6.2 scope:
-//   - GET /api/student/profile   — verified 501 stub, out of scope
-//   - GET /api/student/performance — verified 501 stub, out of scope
+// Deliberately excluded, per confirmed scope:
+//   - GET /api/student/profile — verified 501 stub, out of scope
 //   - GET /api/student/payments — does not exist; payment history is
 //     derived client-side by flattening StudentFeeRecord.payments[]
 //     (locked architecture decision, no new backend endpoint)
@@ -35,6 +35,10 @@ import type {
   VerifyPaymentInput,
   VerifyPaymentResult,
 } from '@/frontend/types/student-payment';
+import type {
+  StudentPerformanceParams,
+  ListPerformanceResult,
+} from '@/frontend/types/performance';
 
 /**
  * GET /api/student/fees
@@ -63,6 +67,19 @@ export async function getMyReceipts(): Promise<StudentReceiptsResponse> {
  */
 export async function getMyReceiptDetail(id: number): Promise<StudentReceiptDetail> {
   return get<StudentReceiptDetail>(`/student/receipts/${id}`);
+}
+
+/**
+ * GET /api/student/performance
+ * Returns the authenticated student's own evaluation history, paginated.
+ * Student identity is resolved server-side from the JWT — there is no
+ * studentId param on this route at all (unlike the coach route), since
+ * a student can only ever see their own records.
+ */
+export async function getMyPerformance(
+  params?: StudentPerformanceParams
+): Promise<ListPerformanceResult> {
+  return get<ListPerformanceResult>('/student/performance', { params });
 }
 
 /**

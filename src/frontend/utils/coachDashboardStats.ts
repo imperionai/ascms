@@ -1,11 +1,14 @@
-// src/frontend/utils/coachDashboardStats.ts
+﻿// src/frontend/utils/coachDashboardStats.ts
 //
 // Pure client-side aggregation over the Coach Portal's student list.
 // Deliberately NOT a new backend endpoint -- computes only the four
 // statistics approved for the lightweight Coach Dashboard:
 //   Total Students, Total Assigned Batches, Total Sports, Students Per Batch
-// No revenue, fees, attendance, occupancy, or performance data is derived
-// here, since none of that exists in the /api/coach/students response.
+// No revenue, fees, attendance, or occupancy data is derived here, since
+// none of that exists in the /api/coach/students response. Performance
+// data does exist (see GET /api/coach/performance, Phase 6.3) but is a
+// separate dataset entirely -- it is not aggregated into these dashboard
+// stats and has its own dedicated UI, not a summary card here.
 
 import type { CoachPortalStudent } from '@/frontend/types/coachPortal';
 
