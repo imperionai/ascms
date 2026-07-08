@@ -1,4 +1,4 @@
-// src/types/global.d.ts
+﻿// src/types/global.d.ts
 
 export {}
 
@@ -23,6 +23,7 @@ declare global {
       CRON_SECRET: string
       MAINTENANCE_MODE: string
       RECEIPT_NUMBER_PREFIX: string
+      BLOB_READ_WRITE_TOKEN: string
     }
   }
 }
