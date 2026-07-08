@@ -1,4 +1,4 @@
-// src/frontend/api/receipt.ts
+﻿// src/frontend/api/receipt.ts
 //
 // API layer for admin Receipt Management. Mirrors src/frontend/api/fee.ts
 // and payment.ts in shape and conventions — a thin wrapper around the
@@ -16,8 +16,8 @@
 // placeholder Download/Share buttons (Batch 5) will not call any API
 // wrapped here.
 
-import { get } from './request';
-import type { ReceiptsListResult, ListReceiptsParams } from '@/frontend/types/receipt';
+import { get, post } from './request';
+import type { ReceiptsListResult, ListReceiptsParams, ResendWhatsAppResult } from '@/frontend/types/receipt';
 
 /**
  * GET /api/admin/receipts
@@ -26,4 +26,13 @@ import type { ReceiptsListResult, ListReceiptsParams } from '@/frontend/types/re
  */
 export async function listReceipts(params: ListReceiptsParams): Promise<ReceiptsListResult> {
   return get<ReceiptsListResult>('/admin/receipts', { params });
+}
+
+/**
+ * POST /api/admin/receipts/[id]/whatsapp
+ * Manually resends an already-generated PDF receipt via WhatsApp.
+ * Takes no request body -- receiptId is the only input, via the URL.
+ */
+export async function resendReceiptWhatsApp(receiptId: number): Promise<ResendWhatsAppResult> {
+  return post<ResendWhatsAppResult>(`/admin/receipts/${receiptId}/whatsapp`);
 }

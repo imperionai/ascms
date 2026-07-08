@@ -95,3 +95,14 @@ export interface ListReceiptsParams {
   year?: number;
   month?: number;
 }
+// -- WhatsApp resend response ----------------------------------------------
+// Mirrors the successResponse payload from
+// POST /api/admin/receipts/[id]/whatsapp exactly.
+
+export interface ResendWhatsAppResult {
+  id: number;
+  receiptNumber: string;
+  pdfUrl: string | null;
+  whatsappSent: boolean;
+  whatsappSentAt: string | null;
+}

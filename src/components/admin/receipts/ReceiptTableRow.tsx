@@ -21,14 +21,30 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import type { ReceiptListItem } from '@/frontend/types/receipt';
 import { shareReceiptPdf } from '@/frontend/utils/shareReceipt';
+import { toast } from 'sonner';
+import { useResendReceiptWhatsApp } from '@/hooks/useResendReceiptWhatsApp';
+import { parseApiError } from '@/frontend/utils/errors';
 
 interface ReceiptTableRowProps {
   receipt: ReceiptListItem;
 }
 
-const PLACEHOLDER_TITLE = 'Available in a future update';
 
 export function ReceiptTableRow({ receipt }: ReceiptTableRowProps) {
+  const resendWhatsApp = useResendReceiptWhatsApp();
+
+  function handleResendWhatsApp() {
+    if (resendWhatsApp.isPending) return;
+    resendWhatsApp.mutate(receipt.id, {
+      onSuccess: () => {
+        toast.success('Receipt resent via WhatsApp');
+      },
+      onError: (error) => {
+        const { message } = parseApiError(error);
+        toast.error(message || 'Failed to resend receipt via WhatsApp');
+      },
+    });
+  }
   const period = format(
     new Date(receipt.payment.feeRecord.year, receipt.payment.feeRecord.month - 1, 1),
     'MMMM yyyy',
@@ -82,8 +98,9 @@ export function ReceiptTableRow({ receipt }: ReceiptTableRowProps) {
             type="button"
             variant="outline"
             size="sm"
-            disabled
-            title={PLACEHOLDER_TITLE}
+            disabled={!receipt.pdfUrl || resendWhatsApp.isPending}
+            onClick={handleResendWhatsApp}
+            title={receipt.pdfUrl ? 'Resend receipt via WhatsApp' : 'PDF not yet available for this receipt'}
             aria-label="WhatsApp share"
           >
             <MessageCircle />
