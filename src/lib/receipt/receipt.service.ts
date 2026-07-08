@@ -1,4 +1,4 @@
-// src/lib/receipt/receipt.service.ts
+﻿// src/lib/receipt/receipt.service.ts
 // Receipt management business logic — called by route handlers and payment.service.ts.
 // No HTTP concerns (no NextRequest / NextResponse).
 // Uses AppError + Errors factory pattern — no ReceiptServiceError class.
@@ -306,6 +306,94 @@ export async function getReceiptService(
   }
 
   return receipt
+}
+
+// -- resendWhatsAppReceiptService --------------------------------------------
+// Manually resends an already-generated PDF receipt via WhatsApp.
+// Admin-only action -- no ownership check (mirrors getReceiptService's
+// admin-call convention of omitting studentId).
+// Reuses sendReceiptDocument() -- never regenerates the PDF and never
+// calls generateReceiptPdf() / uploadReceiptPdf().
+// whatsappSent / whatsappSentAt are only updated after a confirmed
+// successful send, consistent with createReceiptService's own pattern.
+
+export async function resendWhatsAppReceiptService(
+  receiptId: number
+): Promise<ReceiptDetail> {
+
+  // 1. Fetch receipt -- reuses existing detail select
+  const receipt = await prisma.receipt.findUnique({
+    where:  { id: receiptId },
+    select: receiptDetailSelect,
+  })
+
+  if (!receipt) {
+    throw Errors.NOT_FOUND('Receipt')
+  }
+
+  // 2. Guard: PDF must already exist -- this action never generates one
+  if (!receipt.pdfUrl) {
+    throw new AppError(
+      'Receipt has no PDF available to resend',
+      400,
+      'VALIDATION_ERROR'
+    )
+  }
+
+  const student   = receipt.payment.feeRecord.student
+  const feeRecord = receipt.payment.feeRecord
+
+  // 3. Reuse existing sendReceiptDocument() -- no duplicated WhatsApp logic
+  const waResult = await sendReceiptDocument({
+    recipientPhone: normalizePhone(student.phone),
+    pdfUrl:         receipt.pdfUrl,
+    receiptNumber:  receipt.receiptNumber,
+    studentName:    student.fullName,
+    amount:         receipt.payment.amount.toString(),
+    month:          monthName(feeRecord.month),
+    year:           feeRecord.year,
+  })
+
+  if (!waResult.success) {
+    await safeLog('WHATSAPP_RECEIPT_RESEND_FAILED', {
+      receiptId:     receipt.id,
+      receiptNumber: receipt.receiptNumber,
+      phone:         normalizePhone(student.phone),
+      error:         waResult.error,
+    })
+    throw new AppError(
+      waResult.error ?? 'Failed to send WhatsApp message',
+      502,
+      'WHATSAPP_SEND_FAILED'
+    )
+  }
+
+  // 4. Update whatsappSent / whatsappSentAt only after confirmed success
+  const now = new Date()
+
+  try {
+    await prisma.receipt.update({
+      where: { id: receipt.id },
+      data:  { whatsappSent: true, whatsappSentAt: now },
+    })
+  } catch (dbError) {
+    await safeLog('WHATSAPP_STATUS_UPDATE_FAILED', {
+      receiptId:     receipt.id,
+      receiptNumber: receipt.receiptNumber,
+      error: dbError instanceof Error ? dbError.message : 'Unknown error',
+    })
+    // Message was sent but the DB update failed -- still report the send as successful
+    return { ...receipt, whatsappSent: true, whatsappSentAt: now }
+  }
+
+  await safeLog('WHATSAPP_RECEIPT_RESENT', {
+    receiptId:     receipt.id,
+    receiptNumber: receipt.receiptNumber,
+    messageId:     waResult.messageId,
+    phone:         normalizePhone(student.phone),
+  })
+
+  return { ...receipt, whatsappSent: true, whatsappSentAt: now }
 }
 
 // ── listReceiptsService ─────────────────────────────────────────────────────────
