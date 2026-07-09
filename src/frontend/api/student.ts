@@ -15,6 +15,8 @@ import type {
   StudentStatusUpdateResult,
   BatchTransferInput,
   BatchTransferResult,
+  ResetStudentPasswordInput,
+  ResetStudentPasswordResult,
 } from '@/frontend/types/student';
 
 /**
@@ -68,4 +70,15 @@ export async function transferStudentBatch(
   input: BatchTransferInput,
 ): Promise<BatchTransferResult> {
   return patch<BatchTransferResult>(`/admin/students/${id}/batch`, input);
+}
+
+/**
+ * PATCH /api/admin/students/[id]/password
+ * Never returns the password, old or new, on success or failure.
+ */
+export async function resetStudentPassword(
+  id: number,
+  input: ResetStudentPasswordInput,
+): Promise<ResetStudentPasswordResult> {
+  return patch<ResetStudentPasswordResult>(`/admin/students/${id}/password`, input);
 }

@@ -145,3 +145,16 @@ export interface BatchTransferResult {
   studentId: number;
   newBatchId: number;
 }
+
+// ── Password reset ────────────────────────────────────────────────────
+// Response never includes the password, old or new — see
+// resetStudentPasswordService. Mirrors ResetCoachPasswordInput/Result
+// in frontend/types/coach.ts exactly.
+
+export interface ResetStudentPasswordInput {
+  password: string;
+}
+
+export interface ResetStudentPasswordResult {
+  studentId: number;
+}
