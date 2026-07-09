@@ -121,8 +121,15 @@ async function validateBatch(batchId: number, sportId: number): Promise<void> {
 }
 
 // ── validateUsername ──────────────────────────────────────────────────────────
+// excludeRegistrationRequestId is only ever passed by approveRegistrationService's
+// Stage 2 recheck -- the request being approved is itself a PENDING row matching
+// its own username, which is not a real conflict. submitRegistrationService never
+// passes this argument, so its behavior (any PENDING match = conflict) is unchanged.
 
-async function validateUsername(username: string): Promise<void> {
+async function validateUsername(
+  username: string,
+  excludeRegistrationRequestId?: number,
+): Promise<void> {
   const existingUser = await prisma.user.findUnique({
     where: { username },
     select: { id: true },
@@ -139,6 +146,9 @@ async function validateUsername(username: string): Promise<void> {
     where: {
       username,
       status: 'PENDING',
+      ...(excludeRegistrationRequestId !== undefined && {
+        id: { not: excludeRegistrationRequestId },
+      }),
     },
     select: { id: true },
   })
@@ -247,8 +257,9 @@ export async function approveRegistrationService(
     )
   }
 
-  // 3. Recheck username — Stage 2
-  await validateUsername(request.username)
+  // 3. Recheck username — Stage 2 (excludes this request's own PENDING row,
+  //    since matching itself is not a real conflict)
+  await validateUsername(request.username, registrationRequestId)
 
   // 4. Recheck batch capacity — Stage 2 (race condition prevention)
   await validateBatch(request.batchId, request.sportId)
