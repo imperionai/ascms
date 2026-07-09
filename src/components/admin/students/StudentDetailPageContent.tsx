@@ -20,6 +20,7 @@ import { useStudent } from '@/hooks/useStudent';
 import { StudentProfileCard } from './StudentProfileCard';
 import { StudentBatchCard } from './StudentBatchCard';
 import { StudentDetailSkeleton } from './skeletons/StudentDetailSkeleton';
+import { ResetStudentPasswordAction } from './ResetStudentPasswordAction';
 
 interface StudentDetailPageContentProps {
   studentId: number;
@@ -90,6 +91,11 @@ export function StudentDetailPageContent({ studentId }: StudentDetailPageContent
   return (
     <div className="space-y-4">
       {backLink}
+
+      <div className="flex flex-wrap items-center gap-2">
+        <ResetStudentPasswordAction studentId={data.id} />
+      </div>
+
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <StudentProfileCard student={data} />
         <StudentBatchCard student={data} />
