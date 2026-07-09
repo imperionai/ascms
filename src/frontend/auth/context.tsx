@@ -23,7 +23,7 @@ import type { AuthState, AuthUser, LoginCredentials, Role } from '@/frontend/typ
 export const ROLE_DASHBOARD: Record<Role, string> = {
   ADMIN: '/dashboard',
   COACH: '/coach-dashboard',
-  STUDENT: '/student-dashboard',
+  STUDENT: '/student/dashboard',
 };
 
 // ---------------------------------------------------------------------------
