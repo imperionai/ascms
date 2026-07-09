@@ -21,6 +21,8 @@ import { StudentProfileCard } from './StudentProfileCard';
 import { StudentBatchCard } from './StudentBatchCard';
 import { StudentDetailSkeleton } from './skeletons/StudentDetailSkeleton';
 import { ResetStudentPasswordAction } from './ResetStudentPasswordAction';
+import { EditStudentAction } from './EditStudentAction';
+import { StudentStatusAction } from './StudentStatusAction';
 
 interface StudentDetailPageContentProps {
   studentId: number;
@@ -93,6 +95,8 @@ export function StudentDetailPageContent({ studentId }: StudentDetailPageContent
       {backLink}
 
       <div className="flex flex-wrap items-center gap-2">
+        <EditStudentAction student={data} />
+        <StudentStatusAction studentId={data.id} status={data.user.status} />
         <ResetStudentPasswordAction studentId={data.id} />
       </div>
 
