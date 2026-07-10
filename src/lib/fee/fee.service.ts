@@ -79,6 +79,15 @@ export interface FeeGenerationResult {
   generated: number
   skipped:   number
   total:     number
+  // TEMPORARY (Phase 8) — always populated (empty array when none). Kept
+  // separate from `skipped` so the admin can't mistake a real multi-sport
+  // billing gap for routine housekeeping (inactive student/batch, already
+  // billed this month). Remove once per-batch fee generation ships.
+  blockedMultiBatch: {
+    studentId:   number
+    studentName: string
+    batchCount:  number
+  }[]
 }
 
 export interface StudentFeeRecord {
@@ -158,11 +167,16 @@ export function compute3MonthWindow(
 //   2. StudentBatch.isActive = true
 //   3. StudentBatch → Batch.isActive = true
 //   4. No existing FeeRecord for (studentId, month, year)
+//   5. Exactly one active StudentBatch — see blockedMultiBatch below
 //
 // Amount is snapshotted from Batch.monthlyFee at generation time.
 // dueDate is set to the last moment of the last day of the fee month.
 // Duplicate protection: createMany with skipDuplicates as final safety net.
-// Students failing any criterion are silently skipped (counted in skipped).
+// Students failing eligibility criteria 1-3 are silently skipped (counted
+// in skipped). Students failing criterion 5 (multi-batch) are NOT silently
+// skipped — they are collected into blockedMultiBatch and surfaced
+// explicitly, since this represents a real billing gap, not routine
+// ineligibility. See FeeGenerationResult for details.
 
 export async function generateFeesService(
   input:       GenerateFeeInput,
@@ -192,6 +206,7 @@ export async function generateFeesService(
     },
     select: {
       id: true,
+      fullName: true,
       studentBatches: {
         where: {
           isActive: true,
@@ -206,7 +221,10 @@ export async function generateFeesService(
             },
           },
         },
-        take: 1,
+        // TEMPORARY (Phase 8): take: 1 removed. FeeRecord has no batchId
+        // yet, so a student with more than one active batch can't be
+        // billed correctly this cycle — see the blockedMultiBatch branch
+        // below instead of guessing which one batch to charge.
       },
     },
   })
@@ -235,9 +253,27 @@ export async function generateFeesService(
 
   // 3. Build create payloads for students without an existing record
   const toCreate: Prisma.FeeRecordCreateManyInput[] = []
+  const blockedMultiBatch: FeeGenerationResult['blockedMultiBatch'] = []
 
   for (const student of eligibleStudents) {
     if (existingStudentIds.has(student.id)) {
+      continue
+    }
+
+    // TEMPORARY (Phase 8): FeeRecord's unique constraint is
+    // (studentId, month, year), with no batchId — a student enrolled in
+    // more than one active batch cannot be correctly billed under this
+    // schema without either under-billing (charging for only one sport)
+    // or violating the constraint (a second record for the same month).
+    // Rather than guess, this case is blocked and surfaced explicitly to
+    // the admin instead of silently skipped. Remove once per-batch fee
+    // generation (FeeRecord.batchId + widened unique constraint) ships.
+    if (student.studentBatches.length > 1) {
+      blockedMultiBatch.push({
+        studentId: student.id,
+        studentName: student.fullName,
+        batchCount: student.studentBatches.length,
+      })
       continue
     }
 
@@ -258,7 +294,7 @@ export async function generateFeesService(
     })
   }
 
-  const skipped   = total - toCreate.length
+  const skipped   = total - toCreate.length - blockedMultiBatch.length
   const generated = toCreate.length
 
   // 4. Bulk insert with skipDuplicates as final safety net against race conditions
@@ -275,9 +311,10 @@ export async function generateFeesService(
     generated,
     skipped,
     total,
+    blockedMultiBatch,
   }, adminUserId)
 
-  return { month, year, generated, skipped, total }
+  return { month, year, generated, skipped, total, blockedMultiBatch }
 }
 
 // ── listFeesService ─────────────────────────────────────────────────────────────
