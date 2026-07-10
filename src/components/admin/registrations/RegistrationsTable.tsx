@@ -18,7 +18,7 @@ interface RegistrationsTableProps {
   isFiltered: boolean
 }
 
-const COLUMN_COUNT = 8
+const COLUMN_COUNT = 7
 const SKELETON_ROW_COUNT = 8
 
 export function RegistrationsTable({
@@ -33,8 +33,7 @@ export function RegistrationsTable({
           <TableHead>Full Name</TableHead>
           <TableHead>Username</TableHead>
           <TableHead>Phone</TableHead>
-          <TableHead>Sport</TableHead>
-          <TableHead>Batch</TableHead>
+          <TableHead>Sports & Batches</TableHead>
           <TableHead>Status</TableHead>
           <TableHead>Requested</TableHead>
           <TableHead className="sr-only">Actions</TableHead>
