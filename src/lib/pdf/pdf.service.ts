@@ -3,6 +3,14 @@
 // Node.js runtime only — must NOT run in Edge Runtime.
 // Fetches all required data (including batch + sport) via its own Prisma query.
 // Does not reuse receiptDetailSelect — the PDF needs additional joins.
+//
+// TEMPORARY (Phase 8): FeeRecord has no batchId yet, so a receipt for a
+// student with more than one active StudentBatch can't know which sport a
+// specific payment was actually for. Rather than guess (or concatenate all
+// sport names, which could mislead a parent into thinking a payment
+// covered a sport it didn't), a neutral "Multiple Sports" placeholder is
+// shown instead. Remove once per-batch billing ships and the receipt can
+// resolve the payment's actual batch directly via FeeRecord.batchId.
 
 import { renderToBuffer } from '@react-pdf/renderer'
 import { Prisma }         from '@prisma/client'
@@ -41,7 +49,9 @@ const pdfDataSelect = {
                     },
                   },
                 },
-                take: 1,
+                // TEMPORARY: take: 1 removed — need to know if the student
+                // has more than one active batch, to show the placeholder
+                // below rather than an arbitrarily-chosen single sport.
               },
             },
           },
@@ -83,10 +93,17 @@ export async function generateReceiptPdf(receiptId: number): Promise<Buffer> {
   const { feeRecord } = payment
   const { student }   = feeRecord
 
-  // Resolve batch + sport via active StudentBatch
-  const activeBatch = student.studentBatches[0]?.batch
-  const batchName   = activeBatch?.name      ?? 'N/A'
-  const sportName   = activeBatch?.sport.name ?? 'N/A'
+  // TEMPORARY: see file header. Show a neutral placeholder for students
+  // with more than one active batch rather than guessing or concatenating.
+  const activeBatches = student.studentBatches.map((sb) => sb.batch)
+  const isMultiBatch  = activeBatches.length > 1
+
+  const batchName = isMultiBatch
+    ? 'Multiple Sports'
+    : (activeBatches[0]?.name ?? 'N/A')
+  const sportName = isMultiBatch
+    ? 'Multiple Sports'
+    : (activeBatches[0]?.sport.name ?? 'N/A')
 
   // 2. Build ReceiptPdfData
   const data: ReceiptPdfData = {
