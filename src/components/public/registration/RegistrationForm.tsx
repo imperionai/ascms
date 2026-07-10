@@ -6,22 +6,19 @@
 // against registrationRequestSchema's exact rules
 // (src/lib/validators/registration.ts).
 //
+// Phase 8.1: a student now selects one or more sports (checkboxes), each
+// rendered as its own SportBatchCard with a dependent batch select scoped
+// to that sport. Replaces the old single sport Select + single dependent
+// batch Select. selectedSportIds tracks which sports are checked (in
+// selection order); batchBySport tracks each selected sport's chosen
+// batch independently.
+//
 // Select onValueChange callbacks are inline arrow functions, not named
 // handler functions — base-ui's Select typing infers the value type from
 // context (e.g. string | null) and a separately-declared named function
 // with an explicit (value: string) signature doesn't structurally match,
 // since null isn't assignable to string. Matches CreateBatchAction's
 // exact pattern.
-//
-// Batch select is dependent on sport select — choosing a different sport
-// clears the previously chosen batchId, since batches belong to exactly
-// one sport (StudentBatch/Batch relationship).
-//
-// Full batches are shown but disabled in the dropdown — this is a UX
-// narrowing only. The backend still authoritatively re-validates capacity
-// at submission (validateBatch in registration.service.ts) and again at
-// approval, so this doesn't change the actual business rule, it just avoids
-// a predictable round-trip failure.
 //
 // No confirmPassword field — registrationRequestSchema has no such field,
 // so this form doesn't invent one.
@@ -43,18 +40,16 @@ import {
 } from '@/components/ui/select';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { usePublicSports } from '@/hooks/usePublicSports';
-import { usePublicBatches } from '@/hooks/usePublicBatches';
 import { useSubmitRegistration } from '@/hooks/useSubmitRegistration';
 import { parseApiError } from '@/frontend/utils/errors';
 import type { Gender, SubmitRegistrationInput } from '@/frontend/types/registration';
+import { SportBatchCard } from './SportBatchCard';
 
 interface FormValues {
   fullName: string;
   gender: Gender | '';
   phone: string;
   username: string;
-  sportId: string;
-  batchId: string;
   password: string;
   address: string;
   guardianName: string;
@@ -66,12 +61,11 @@ interface FieldErrors {
   gender?: string;
   phone?: string;
   username?: string;
-  sportId?: string;
-  batchId?: string;
   password?: string;
   address?: string;
   guardianName?: string;
   guardianPhone?: string;
+  sports?: string; // "select at least one sport" form-level error
 }
 
 const EMPTY_VALUES: FormValues = {
@@ -79,8 +73,6 @@ const EMPTY_VALUES: FormValues = {
   gender: '',
   phone: '',
   username: '',
-  sportId: '',
-  batchId: '',
   password: '',
   address: '',
   guardianName: '',
@@ -126,14 +118,6 @@ function validate(values: FormValues): FieldErrors {
     errors.username = 'Username can only contain letters, numbers, and underscores';
   }
 
-  if (!values.sportId) {
-    errors.sportId = 'Sport is required.';
-  }
-
-  if (!values.batchId) {
-    errors.batchId = 'Batch is required.';
-  }
-
   if (!values.password) {
     errors.password = 'Password is required.';
   } else if (values.password.length < 8) {
@@ -166,14 +150,14 @@ export function RegistrationForm() {
   const [formError, setFormError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
 
+  // -- Multi-sport selection state --------------------------------------
+  const [selectedSportIds, setSelectedSportIds] = useState<number[]>([]);
+  const [batchBySport, setBatchBySport] = useState<Record<number, string>>({});
+  const [batchErrors, setBatchErrors] = useState<Record<number, string>>({});
+
   const mutation = useSubmitRegistration();
-
   const { data: sportsData, isPending: isLoadingSports } = usePublicSports();
-  const sportIdNumber = values.sportId ? Number(values.sportId) : undefined;
-  const { data: batchesData, isPending: isLoadingBatches } = usePublicBatches(sportIdNumber);
-
   const sportOptions = sportsData ?? [];
-  const batchOptions = batchesData ?? [];
 
   function handleTextChange(e: React.ChangeEvent<HTMLInputElement>) {
     const { name, value } = e.target;
@@ -184,12 +168,60 @@ export function RegistrationForm() {
     if (formError) setFormError(null);
   }
 
+  function handleSportToggle(sportId: number, checked: boolean) {
+    setSelectedSportIds((prev) =>
+      checked ? [...prev, sportId] : prev.filter((id) => id !== sportId)
+    );
+
+    if (!checked) {
+      // Discard that sport's batch selection/error when unchecked
+      setBatchBySport((prev) => {
+        const next = { ...prev };
+        delete next[sportId];
+        return next;
+      });
+      setBatchErrors((prev) => {
+        const next = { ...prev };
+        delete next[sportId];
+        return next;
+      });
+    }
+
+    if (errors.sports) setErrors((prev) => ({ ...prev, sports: undefined }));
+    if (formError) setFormError(null);
+  }
+
+  function handleBatchChange(sportId: number, batchId: string) {
+    setBatchBySport((prev) => ({ ...prev, [sportId]: batchId }));
+    if (batchErrors[sportId]) {
+      setBatchErrors((prev) => {
+        const next = { ...prev };
+        delete next[sportId];
+        return next;
+      });
+    }
+    if (formError) setFormError(null);
+  }
+
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
 
     const fieldErrors = validate(values);
-    if (Object.keys(fieldErrors).length > 0) {
+
+    if (selectedSportIds.length === 0) {
+      fieldErrors.sports = 'Select at least one sport.';
+    }
+
+    const nextBatchErrors: Record<number, string> = {};
+    for (const sportId of selectedSportIds) {
+      if (!batchBySport[sportId]) {
+        nextBatchErrors[sportId] = 'Batch is required.';
+      }
+    }
+
+    if (Object.keys(fieldErrors).length > 0 || Object.keys(nextBatchErrors).length > 0) {
       setErrors(fieldErrors);
+      setBatchErrors(nextBatchErrors);
       return;
     }
 
@@ -198,8 +230,10 @@ export function RegistrationForm() {
       gender: values.gender as Gender,
       phone: values.phone,
       username: values.username.trim(),
-      sportId: Number(values.sportId),
-      batchId: Number(values.batchId),
+      sportBatches: selectedSportIds.map((sportId) => ({
+        sportId,
+        batchId: Number(batchBySport[sportId]),
+      })),
       password: values.password,
       ...(values.address.trim() && { address: values.address.trim() }),
       ...(values.guardianName.trim() && { guardianName: values.guardianName.trim() }),
@@ -328,97 +362,58 @@ export function RegistrationForm() {
         )}
       </div>
 
-      <div className="space-y-1.5">
-        <Label htmlFor="reg-sport">Sport</Label>
-        <Select
-          value={values.sportId}
-          onValueChange={(value) => {
-            setValues((prev) => ({ ...prev, sportId: value ?? '', batchId: '' }));
-            setErrors((prev) => ({ ...prev, sportId: undefined, batchId: undefined }));
-            if (formError) setFormError(null);
-          }}
-          disabled={mutation.isPending || isLoadingSports}
-        >
-          <SelectTrigger
-            id="reg-sport"
-            className="w-full"
-            aria-label="Select sport"
-            aria-invalid={!!errors.sportId}
-          >
-            <SelectValue placeholder={isLoadingSports ? 'Loading sports…' : 'Select a sport'} />
-          </SelectTrigger>
-          <SelectContent>
-            {sportOptions.length === 0 && !isLoadingSports ? (
-              <SelectItem value="__none__" disabled>
-                No sports available
-              </SelectItem>
-            ) : (
-              sportOptions.map((sport) => (
-                <SelectItem key={sport.id} value={String(sport.id)}>
-                  {sport.name}
-                </SelectItem>
-              ))
-            )}
-          </SelectContent>
-        </Select>
-        {errors.sportId && (
+      {/* -- Sport picker + one card per selected sport -------------------- */}
+      <div className="space-y-2">
+        <Label>Sports</Label>
+        <div className="space-y-2 rounded-lg border border-border p-3">
+          {isLoadingSports ? (
+            <p className="text-sm text-muted-foreground">Loading sports…</p>
+          ) : sportOptions.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No sports available</p>
+          ) : (
+            sportOptions.map((sport) => (
+              <label
+                key={sport.id}
+                className="flex items-center gap-2 text-sm text-foreground"
+              >
+                <input
+                  type="checkbox"
+                  checked={selectedSportIds.includes(sport.id)}
+                  onChange={(e) => handleSportToggle(sport.id, e.target.checked)}
+                  disabled={mutation.isPending}
+                  className="h-4 w-4 rounded border-input"
+                />
+                {sport.name}
+              </label>
+            ))
+          )}
+        </div>
+        {errors.sports && (
           <p role="alert" className="text-xs text-destructive">
-            {errors.sportId}
+            {errors.sports}
           </p>
         )}
       </div>
 
-      <div className="space-y-1.5">
-        <Label htmlFor="reg-batch">Batch</Label>
-        <Select
-          value={values.batchId}
-          onValueChange={(value) => {
-            setValues((prev) => ({ ...prev, batchId: value ?? '' }));
-            if (errors.batchId) setErrors((prev) => ({ ...prev, batchId: undefined }));
-            if (formError) setFormError(null);
-          }}
-          disabled={mutation.isPending || !values.sportId || isLoadingBatches}
-        >
-          <SelectTrigger
-            id="reg-batch"
-            className="w-full"
-            aria-label="Select batch"
-            aria-invalid={!!errors.batchId}
-          >
-            <SelectValue
-              placeholder={
-                !values.sportId
-                  ? 'Select a sport first'
-                  : isLoadingBatches
-                    ? 'Loading batches…'
-                    : 'Select a batch'
-              }
-            />
-          </SelectTrigger>
-          <SelectContent>
-            {batchOptions.length === 0 && !isLoadingBatches ? (
-              <SelectItem value="__none__" disabled>
-                No batches available for this sport
-              </SelectItem>
-            ) : (
-              batchOptions.map((batch) => {
-                const isFull = batch.currentCount >= batch.maxCapacity;
-                return (
-                  <SelectItem key={batch.id} value={String(batch.id)} disabled={isFull}>
-                    {batch.name} — {batch.schedule} (₹{batch.monthlyFee}/mo)
-                    {isFull ? ' — Full' : ''}
-                  </SelectItem>
-                );
-              })
-            )}
-          </SelectContent>
-        </Select>
-        {errors.batchId && (
-          <p role="alert" className="text-xs text-destructive">
-            {errors.batchId}
-          </p>
-        )}
-      </div>
+      {selectedSportIds.length > 0 && (
+        <div className="space-y-3">
+          {selectedSportIds.map((sportId) => {
+            const sport = sportOptions.find((s) => s.id === sportId);
+            if (!sport) return null;
+            return (
+              <SportBatchCard
+                key={sportId}
+                sportId={sportId}
+                sportName={sport.name}
+                batchId={batchBySport[sportId] ?? ''}
+                onBatchChange={(batchId) => handleBatchChange(sportId, batchId)}
+                error={batchErrors[sportId]}
+                disabled={mutation.isPending}
+              />
+            );
+          })}
+        </div>
+      )}
 
       <div className="space-y-1.5">
         <Label htmlFor="reg-password">Password</Label>
