@@ -6,6 +6,12 @@
 // Distinct from BatchOption/BatchListItem in batch.ts — those are
 // admin-facing shapes with different fields (isActive, coach, etc.) that
 // don't apply to the public form.
+//
+// Phase 8.1: a registration now selects one or more sports, each with
+// exactly one batch (SportBatchSelection[]), instead of a singular
+// sportId/batchId. Mirrors RegistrationBatchSelection in schema.prisma.
+// Phase 8 refinement: approval supports a replacement-batch retry flow —
+// see ApproveRegistrationInput / UnavailableBatchInfo below.
 
 export type Gender = 'MALE' | 'FEMALE';
 
@@ -32,13 +38,17 @@ export interface PublicBatch {
 // but nothing in the project sends an explicit null from a form — the
 // frontend simply omits the key when the field is left blank.
 
+export interface SportBatchSelection {
+  sportId: number;
+  batchId: number;
+}
+
 export interface SubmitRegistrationInput {
   fullName: string;
   gender: Gender;
   phone: string;
   username: string;
-  sportId: number;
-  batchId: number;
+  sportBatches: SportBatchSelection[];
   password: string;
   address?: string;
   guardianName?: string;
@@ -51,23 +61,22 @@ export interface SubmitRegistrationResult {
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-// Admin Registration Approval — Phase 5.9C.
+// Admin Registration Approval — Phase 5.9C, redesigned in Phase 8.
 //
 // Mirrors listRegistrationsService's Prisma select exactly (id, username,
-// fullName, gender, phone, status, rejectionReason, createdAt, sport.name,
-// batch.name). Deliberately narrow — sportId/batchId, address, and
-// guardian fields are NOT selected by that query, so they're not in this
-// type either.
+// fullName, gender, phone, status, rejectionReason, createdAt,
+// selectedBatches[].batch.{name, sport.name}). Deliberately narrow —
+// address and guardian fields are NOT selected by that query, so they're
+// not in this type either.
 // ─────────────────────────────────────────────────────────────────────────
 
 export type RegistrationStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
 
-export interface RegistrationListItemSport {
-  name: string;
-}
-
-export interface RegistrationListItemBatch {
-  name: string;
+export interface RegistrationListItemSelectedBatch {
+  batch: {
+    name: string;
+    sport: { name: string };
+  };
 }
 
 export interface RegistrationListItem {
@@ -79,8 +88,7 @@ export interface RegistrationListItem {
   status: RegistrationStatus;
   rejectionReason: string | null; // Prisma: rejectionReason String? (nullable)
   createdAt: string; // ISO date string
-  sport: RegistrationListItemSport;
-  batch: RegistrationListItemBatch;
+  selectedBatches: RegistrationListItemSelectedBatch[];
 }
 
 export interface RegistrationsPagination {
@@ -105,12 +113,40 @@ export interface ListRegistrationsParams {
 }
 
 // -- Approve ----------------------------------------------------------------
+// Phase 8 refinement: approve now optionally accepts the admin's complete
+// resolved batchSelections list, sent only when retrying after one or more
+// originally-selected batches became unavailable. See
+// approveRegistrationSchema in src/lib/validators/registration.ts and
+// BatchUnavailableError in registration.service.ts.
+
+export interface BatchSelectionInput {
+  sportId: number;
+  batchId: number;
+}
+
+export interface ApproveRegistrationInput {
+  batchSelections?: BatchSelectionInput[];
+}
 
 export interface ApproveRegistrationResult {
   registrationRequestId: number;
   userId: number;
   studentId: number;
   username: string;
+}
+
+/**
+ * Returned in the 409 response's `data` field when one or more originally
+ * selected batches fail revalidation at approval time. The frontend uses
+ * this to highlight only the affected rows and render a replacement batch
+ * selector for each, per sport.
+ */
+export interface UnavailableBatchInfo {
+  sportId: number;
+  sportName: string;
+  batchId: number;
+  batchName: string;
+  reason: string;
 }
 
 // -- Reject -------------------------------------------------------------

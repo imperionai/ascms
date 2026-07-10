@@ -34,8 +34,9 @@ export async function listPublicBatches(sportId: number): Promise<PublicBatch[]>
 /**
  * POST /api/registration/submit
  * Public route. Throws (via the request layer) on 404 (sport/batch not
- * found), 400 (inactive sport/batch, batch full), or 409 (username taken) —
- * surfaced through parseApiError() same as every other mutation in the app.
+ * found), 400 (inactive sport/batch, batch full, duplicate/missing
+ * selections), or 409 (username taken) — surfaced through parseApiError()
+ * same as every other mutation in the app.
  */
 export async function submitRegistration(
   input: SubmitRegistrationInput,
@@ -44,13 +45,14 @@ export async function submitRegistration(
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-// Admin Registration Approval API layer — Phase 5.9C.
+// Admin Registration Approval API layer — Phase 5.9C, redesigned Phase 8.
 // Mirrors src/frontend/api/sport.ts in shape and conventions.
 // ─────────────────────────────────────────────────────────────────────────
 
 import type {
   RegistrationsListResult,
   ListRegistrationsParams,
+  ApproveRegistrationInput,
   ApproveRegistrationResult,
   RejectRegistrationInput,
   RejectRegistrationResult,
@@ -69,13 +71,22 @@ export async function listRegistrations(
 
 /**
  * POST /api/admin/registrations/[id]/approve
- * No request body — admin user ID is taken from the x-user-id header,
- * set by proxy.ts after JWT verification. Throws (via the request layer)
- * on 404 (not found), 400 (not pending, batch full on revalidation) —
- * surfaced through parseApiError() same as every other mutation.
+ * Admin user ID is taken from the x-user-id header, set by proxy.ts after
+ * JWT verification — never sent in the body. The body itself is optional:
+ * omit `input` (or its `batchSelections`) for the common case where every
+ * originally-selected batch is still available. Pass `batchSelections`
+ * only when retrying after a 409 whose response included
+ * `unavailableBatches` — the complete resolved list, not a diff.
+ * Throws (via the request layer) on 404 (not found), 400 (not pending, or
+ * submitted selections don't match the originally requested sports), or
+ * 409 (one or more batches still unavailable) — surfaced through
+ * parseApiError() same as every other mutation.
  */
-export async function approveRegistration(id: number): Promise<ApproveRegistrationResult> {
-  return post<ApproveRegistrationResult>(`/admin/registrations/${id}/approve`)
+export async function approveRegistration(
+  id: number,
+  input?: ApproveRegistrationInput,
+): Promise<ApproveRegistrationResult> {
+  return post<ApproveRegistrationResult>(`/admin/registrations/${id}/approve`, input)
 }
 
 /**
