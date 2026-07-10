@@ -63,8 +63,9 @@ export interface ListRegistrationsResult {
     createdAt: Date
     selectedBatches: {
       batch: {
+        id: number
         name: string
-        sport: { name: string }
+        sport: { id: number; name: string }
       }
     }[]
   }[]
@@ -578,8 +579,9 @@ export async function listRegistrationsService(
           select: {
             batch: {
               select: {
+                id: true,
                 name: true,
-                sport: { select: { name: true } },
+                sport: { select: { id: true, name: true } },
               },
             },
           },

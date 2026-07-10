@@ -74,8 +74,9 @@ export type RegistrationStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
 
 export interface RegistrationListItemSelectedBatch {
   batch: {
+    id: number;
     name: string;
-    sport: { name: string };
+    sport: { id: number; name: string };
   };
 }
 
