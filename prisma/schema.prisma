@@ -129,8 +129,7 @@ model Sport {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  batches              Batch[]
-  registrationRequests RegistrationRequest[]
+  batches Batch[]
 
   @@map("sports")
 }
@@ -148,10 +147,10 @@ model Batch {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
-  sport                Sport                 @relation(fields: [sportId], references: [id])
-  coach                Coach                 @relation(fields: [coachId], references: [id])
-  studentBatches       StudentBatch[]
-  registrationRequests RegistrationRequest[]
+  sport                       Sport                        @relation(fields: [sportId], references: [id])
+  coach                       Coach                        @relation(fields: [coachId], references: [id])
+  studentBatches              StudentBatch[]
+  registrationBatchSelections RegistrationBatchSelection[]
 
   @@map("batches")
 }
@@ -279,8 +278,6 @@ model Setting {
 model RegistrationRequest {
   id              Int                @id @default(autoincrement())
   username        String
-  sportId         Int
-  batchId         Int
   fullName        String
   gender          Gender
   phone           String
@@ -295,8 +292,20 @@ model RegistrationRequest {
   createdAt       DateTime           @default(now())
   updatedAt       DateTime           @updatedAt
 
-  sport Sport @relation(fields: [sportId], references: [id])
-  batch Batch @relation(fields: [batchId], references: [id])
+  selectedBatches RegistrationBatchSelection[]
 
   @@map("registration_requests")
+}
+
+model RegistrationBatchSelection {
+  id                    Int      @id @default(autoincrement())
+  registrationRequestId Int
+  batchId               Int
+  createdAt             DateTime @default(now())
+
+  registrationRequest RegistrationRequest @relation(fields: [registrationRequestId], references: [id])
+  batch               Batch                @relation(fields: [batchId], references: [id])
+
+  @@unique([registrationRequestId, batchId])
+  @@map("registration_batch_selections")
 }
