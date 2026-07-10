@@ -2,6 +2,14 @@
 // Registration business logic — called by route handlers only.
 // No HTTP concerns (no NextRequest / NextResponse).
 // Mirrors src/lib/auth/auth.service.ts structure exactly.
+//
+// Phase 8.1: a registration now selects one or more sports, each with
+// exactly one batch, stored as RegistrationBatchSelection rows instead of
+// a singular sportId/batchId on RegistrationRequest itself.
+// Phase 8 refinement: approval supports a replacement-batch workflow —
+// if a selected batch is no longer available, the admin can resubmit
+// approval with a corrected batchSelections list instead of being forced
+// to reject the whole registration.
 
 import { prisma } from '@/lib/prisma'
 import { logger } from '@/lib/logger'
@@ -30,6 +38,19 @@ export interface ApproveRegistrationResult {
   username: string
 }
 
+export interface BatchSelectionInput {
+  sportId: number
+  batchId: number
+}
+
+export interface UnavailableBatchInfo {
+  sportId: number
+  sportName: string
+  batchId: number
+  batchName: string
+  reason: string
+}
+
 export interface ListRegistrationsResult {
   registrations: {
     id: number
@@ -40,8 +61,12 @@ export interface ListRegistrationsResult {
     status: string
     rejectionReason: string | null
     createdAt: Date
-    sport: { name: string }
-    batch: { name: string }
+    selectedBatches: {
+      batch: {
+        name: string
+        sport: { name: string }
+      }
+    }[]
   }[]
   pagination: {
     page: number
@@ -60,6 +85,20 @@ export class RegistrationServiceError extends Error {
   ) {
     super(message)
     this.name = 'RegistrationServiceError'
+  }
+}
+
+// ── BatchUnavailableError ──────────────────────────────────────────────────────
+// Thrown at approval time when one or more selected batches fail
+// revalidation and no (or an insufficient) replacement was supplied.
+// Carries structured data so the route can return it in the response body
+// for the frontend to render a replacement-selector UI — not just a
+// plain error string.
+
+export class BatchUnavailableError extends RegistrationServiceError {
+  constructor(public unavailableBatches: UnavailableBatchInfo[]) {
+    super('One or more selected batches are no longer available', 409)
+    this.name = 'BatchUnavailableError'
   }
 }
 
@@ -170,47 +209,57 @@ export async function submitRegistrationService(
 
   const username = input.username
 
-  // 1. Validate sport
-  await validateSport(input.sportId)
+  // 1. Validate every selected sport + its batch
+  for (const selection of input.sportBatches) {
+    await validateSport(selection.sportId)
+    await validateBatch(selection.batchId, selection.sportId)
+  }
 
-  // 2. Validate batch
-  await validateBatch(input.batchId, input.sportId)
-
-  // 3. Validate username
+  // 2. Validate username
   await validateUsername(username)
 
-  // 4. Hash the student-chosen password immediately.
+  // 3. Hash the student-chosen password immediately.
   //    Only the hash is ever persisted — plaintext never touches the database
   //    or any log line.
   const passwordHash = await hashPassword(input.password)
 
-  // 5. Create registration request
-  const request = await prisma.registrationRequest.create({
-    data: {
-      username,
-      fullName: input.fullName.trim(),
-      gender: input.gender,
-      phone: input.phone,
-      address: input.address?.trim() ?? null,
-      guardianName: input.guardianName?.trim() ?? null,
-      guardianPhone: input.guardianPhone ?? null,
-      sportId: input.sportId,
-      batchId: input.batchId,
-      passwordHash,
-      status: 'PENDING',
-    },
-    select: {
-      id: true,
-      username: true,
-    },
+  // 4. Create the registration request and its batch selections together —
+  //    a single transaction so a failure partway through can't leave a
+  //    request with only some of its selections recorded.
+  const request = await prisma.$transaction(async (tx) => {
+    const created = await tx.registrationRequest.create({
+      data: {
+        username,
+        fullName: input.fullName.trim(),
+        gender: input.gender,
+        phone: input.phone,
+        address: input.address?.trim() ?? null,
+        guardianName: input.guardianName?.trim() ?? null,
+        guardianPhone: input.guardianPhone ?? null,
+        passwordHash,
+        status: 'PENDING',
+      },
+      select: {
+        id: true,
+        username: true,
+      },
+    })
+
+    await tx.registrationBatchSelection.createMany({
+      data: input.sportBatches.map((selection) => ({
+        registrationRequestId: created.id,
+        batchId: selection.batchId,
+      })),
+    })
+
+    return created
   })
 
   // 5. Audit log — failure must never break submission
   await safeLog('REGISTRATION_REQUEST_SUBMITTED', {
     registrationRequestId: request.id,
     username,
-    sportId: input.sportId,
-    batchId: input.batchId,
+    sportBatches: input.sportBatches,
   })
 
   return {
@@ -223,10 +272,11 @@ export async function submitRegistrationService(
 
 export async function approveRegistrationService(
   registrationRequestId: number,
-  adminUserId: number
+  adminUserId: number,
+  finalBatchSelections?: BatchSelectionInput[],
 ): Promise<ApproveRegistrationResult> {
 
-  // 1. Fetch registration request
+  // 1. Fetch registration request + its originally selected batches
   const request = await prisma.registrationRequest.findUnique({
     where: { id: registrationRequestId },
     select: {
@@ -239,9 +289,15 @@ export async function approveRegistrationService(
       address: true,
       guardianName: true,
       guardianPhone: true,
-      sportId: true,
-      batchId: true,
       passwordHash: true,
+      selectedBatches: {
+        select: {
+          batchId: true,
+          batch: {
+            select: { sportId: true },
+          },
+        },
+      },
     },
   })
 
@@ -261,18 +317,120 @@ export async function approveRegistrationService(
   //    since matching itself is not a real conflict)
   await validateUsername(request.username, registrationRequestId)
 
-  // 4. Recheck batch capacity — Stage 2 (race condition prevention)
-  await validateBatch(request.batchId, request.sportId)
+  // 4. Resolve the pairs to validate — either the admin's submitted final
+  //    list (after a replacement), or the original selections unchanged.
+  const originalPairs = request.selectedBatches.map((sb) => ({
+    sportId: sb.batch.sportId,
+    batchId: sb.batchId,
+  }))
 
-  // 5. Use the password hash captured at submission time.
+  const pairsToValidate = finalBatchSelections ?? originalPairs
+
+  // 5. Integrity guard — the resolved set of sports must be an EXACT match
+  //    to what was originally registered. A replacement batch may differ,
+  //    but the set of sports being approved may not silently change.
+  const originalSportIds = new Set(originalPairs.map((p) => p.sportId))
+  const resolvedSportIds = new Set(pairsToValidate.map((p) => p.sportId))
+
+  const sportsMatch =
+    originalSportIds.size === resolvedSportIds.size &&
+    [...originalSportIds].every((id) => resolvedSportIds.has(id))
+
+  if (!sportsMatch) {
+    throw new RegistrationServiceError(
+      'Submitted batch selections do not match the sports originally requested',
+      400
+    )
+  }
+
+  // 6. Revalidate every (sportId, batchId) pair — batch exists, belongs to
+  //    the claimed sport, batch active, sport active, capacity available.
+  //    ALL pairs are checked before any write — nothing is approved partially.
+  const unavailableBatches: UnavailableBatchInfo[] = []
+
+  for (const pair of pairsToValidate) {
+    const batch = await prisma.batch.findUnique({
+      where: { id: pair.batchId },
+      select: {
+        id: true,
+        name: true,
+        sportId: true,
+        isActive: true,
+        maxCapacity: true,
+        currentCount: true,
+        sport: { select: { name: true, isActive: true } },
+      },
+    })
+
+    if (!batch) {
+      unavailableBatches.push({
+        sportId: pair.sportId,
+        sportName: '(unknown)',
+        batchId: pair.batchId,
+        batchName: '(unknown)',
+        reason: 'This batch no longer exists',
+      })
+      continue
+    }
+
+    if (batch.sportId !== pair.sportId) {
+      unavailableBatches.push({
+        sportId: pair.sportId,
+        sportName: batch.sport.name,
+        batchId: batch.id,
+        batchName: batch.name,
+        reason: 'This batch does not belong to the selected sport',
+      })
+      continue
+    }
+
+    if (!batch.sport.isActive) {
+      unavailableBatches.push({
+        sportId: pair.sportId,
+        sportName: batch.sport.name,
+        batchId: batch.id,
+        batchName: batch.name,
+        reason: 'This sport is no longer active',
+      })
+      continue
+    }
+
+    if (!batch.isActive) {
+      unavailableBatches.push({
+        sportId: pair.sportId,
+        sportName: batch.sport.name,
+        batchId: batch.id,
+        batchName: batch.name,
+        reason: 'This batch is no longer active',
+      })
+      continue
+    }
+
+    if (batch.currentCount >= batch.maxCapacity) {
+      unavailableBatches.push({
+        sportId: pair.sportId,
+        sportName: batch.sport.name,
+        batchId: batch.id,
+        batchName: batch.name,
+        reason: 'This batch is now full',
+      })
+      continue
+    }
+  }
+
+  if (unavailableBatches.length > 0) {
+    throw new BatchUnavailableError(unavailableBatches)
+  }
+
+  // 7. Use the password hash captured at submission time.
   //    The student chose this password themselves — the admin never sees it,
   //    and it is never re-derived from phone or any other field.
   const { passwordHash } = request
 
-  // 6. All DB writes in one interactive transaction
+  // 8. All DB writes in one interactive transaction
   const txResult = await prisma.$transaction(async (tx) => {
 
-    // 6a. Create User
+    // 8a. Create User
     const newUser = await tx.user.create({
       data: {
         username: request.username,
@@ -284,7 +442,7 @@ export async function approveRegistrationService(
       select: { id: true, username: true },
     })
 
-    // 6b. Create Student
+    // 8b. Create Student
     const newStudent = await tx.student.create({
       data: {
         userId: newUser.id,
@@ -298,21 +456,23 @@ export async function approveRegistrationService(
       select: { id: true },
     })
 
-    // 6c. Create StudentBatch
-    await tx.studentBatch.create({
-      data: {
-        studentId: newStudent.id,
-        batchId: request.batchId,
-      },
-    })
+    // 8c. Create one StudentBatch per resolved batch selection, and
+    //     increment each batch's currentCount
+    for (const pair of pairsToValidate) {
+      await tx.studentBatch.create({
+        data: {
+          studentId: newStudent.id,
+          batchId: pair.batchId,
+        },
+      })
 
-    // 6d. Increment Batch.currentCount
-    await tx.batch.update({
-      where: { id: request.batchId },
-      data: { currentCount: { increment: 1 } },
-    })
+      await tx.batch.update({
+        where: { id: pair.batchId },
+        data: { currentCount: { increment: 1 } },
+      })
+    }
 
-    // 6e. Mark registration request APPROVED
+    // 8d. Mark registration request APPROVED
     await tx.registrationRequest.update({
       where: { id: registrationRequestId },
       data: {
@@ -325,13 +485,13 @@ export async function approveRegistrationService(
     return { newUser, newStudent }
   })
 
-  // 7. Audit log — failure must never break approval
+  // 9. Audit log — failure must never break approval
   await safeLog('REGISTRATION_APPROVED', {
     registrationRequestId,
     userId: txResult.newUser.id,
     studentId: txResult.newStudent.id,
     username: request.username,
-    batchId: request.batchId,
+    batchSelections: pairsToValidate,
   }, adminUserId)
 
   return {
@@ -414,8 +574,16 @@ export async function listRegistrationsService(
         status: true,
         rejectionReason: true,
         createdAt: true,
-        sport: { select: { name: true } },
-        batch: { select: { name: true } },
+        selectedBatches: {
+          select: {
+            batch: {
+              select: {
+                name: true,
+                sport: { select: { name: true } },
+              },
+            },
+          },
+        },
       },
       orderBy: { createdAt: 'desc' },
       skip,

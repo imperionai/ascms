@@ -1,11 +1,29 @@
 // src/lib/validators/registration.ts
 // Zod validation schema for student registration request submission.
 // Mirrors src/lib/validators/auth.ts conventions exactly.
-// All 10 schema corrections from compatibility review applied.
+// Phase 8.1: sportId/batchId (singular) replaced with sportBatches array —
+// a student now selects one or more sports, each with exactly one batch,
+// at submission time. See RegistrationBatchSelection in schema.prisma.
 
 import { z } from 'zod'
 import { paginationSchema } from '@/lib/validators/common'
 import { passwordSchema } from '@/lib/validators/password'
+
+// ── Sport + Batch selection pair ──────────────────────────────────────────────
+// Shared shape between submission and approval — a single (sportId, batchId)
+// pair representing one selected sport and its chosen batch.
+
+const sportBatchSelectionSchema = z.object({
+  sportId: z
+    .number({ error: 'Sport must be a valid ID' })
+    .int()
+    .positive('Sport must be a valid ID'),
+
+  batchId: z
+    .number({ error: 'Batch must be a valid ID' })
+    .int()
+    .positive('Batch must be a valid ID'),
+})
 
 export const registrationRequestSchema = z.object({
 
@@ -35,15 +53,17 @@ export const registrationRequestSchema = z.object({
     )
     .transform((val) => val.toLowerCase().trim()),
 
-  sportId: z
-    .number({ error: 'Sport must be a valid ID' })
-    .int()
-    .positive('Sport must be a valid ID'),
-
-  batchId: z
-    .number({ error: 'Batch must be a valid ID' })
-    .int()
-    .positive('Batch must be a valid ID'),
+  sportBatches: z
+    .array(sportBatchSelectionSchema)
+    .min(1, 'Select at least one sport and batch')
+    .refine(
+      (arr) => new Set(arr.map((s) => s.batchId)).size === arr.length,
+      { message: 'Duplicate batch selections are not allowed' }
+    )
+    .refine(
+      (arr) => new Set(arr.map((s) => s.sportId)).size === arr.length,
+      { message: 'Each sport can only be selected once' }
+    ),
 
   password: passwordSchema,
 
@@ -86,6 +106,24 @@ export const rejectRegistrationSchema = z.object({
 })
 
 export type RejectRegistrationInput = z.infer<typeof rejectRegistrationSchema>
+
+// ── Approve Registration Schema ───────────────────────────────────────────────
+// Optional body — only sent when the admin is resubmitting approval after one
+// or more originally-selected batches became unavailable (see
+// BatchUnavailableError in registration.service.ts). This represents the
+// COMPLETE final resolved list, not a diff — every sport from the original
+// registration must be present, each with its currently-intended batchId.
+// Sports/batches that were never affected keep their original batchId;
+// only the ones the admin had to replace differ from the original selection.
+
+export const approveRegistrationSchema = z.object({
+  batchSelections: z
+    .array(sportBatchSelectionSchema)
+    .min(1, 'At least one batch selection is required')
+    .optional(),
+})
+
+export type ApproveRegistrationInput = z.infer<typeof approveRegistrationSchema>
 
 // ── List Registrations Schema ─────────────────────────────────────────────────
 
