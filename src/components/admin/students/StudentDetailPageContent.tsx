@@ -1,4 +1,4 @@
-// src/components/admin/students/StudentDetailPageContent.tsx
+﻿// src/components/admin/students/StudentDetailPageContent.tsx
 //
 // Single owner of useStudent(id) for the student detail page. Distinguishes
 // a 404 (student not found / bad id) from other failures via
@@ -23,6 +23,7 @@ import { StudentDetailSkeleton } from './skeletons/StudentDetailSkeleton';
 import { ResetStudentPasswordAction } from './ResetStudentPasswordAction';
 import { EditStudentAction } from './EditStudentAction';
 import { StudentStatusAction } from './StudentStatusAction';
+import { AssignBatchAction } from './AssignBatchAction';
 
 interface StudentDetailPageContentProps {
   studentId: number;
@@ -97,6 +98,7 @@ export function StudentDetailPageContent({ studentId }: StudentDetailPageContent
       <div className="flex flex-wrap items-center gap-2">
         <EditStudentAction student={data} />
         <StudentStatusAction studentId={data.id} status={data.user.status} />
+        <AssignBatchAction student={data} />
         <ResetStudentPasswordAction studentId={data.id} />
       </div>
 

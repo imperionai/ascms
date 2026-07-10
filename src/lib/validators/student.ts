@@ -1,4 +1,4 @@
-// src/lib/validators/student.ts
+﻿// src/lib/validators/student.ts
 // Zod validation schemas for student management.
 // Replaces the incorrect stub from Phase 1.1.
 // Follows src/lib/validators/registration.ts conventions exactly.
@@ -83,14 +83,46 @@ export const studentStatusSchema = z.object({
 export type StudentStatusInput = z.infer<typeof studentStatusSchema>
 
 // ── Batch Transfer Schema ─────────────────────────────────────────────────────
+// fromBatchId identifies WHICH active sport assignment to move — required
+// now that a student can hold several at once (see student.service.ts's
+// transferStudentBatchService).
 
 export const batchTransferSchema = z.object({
+  fromBatchId: z
+    .number({ error: 'Source batch must be a valid ID' })
+    .int()
+    .positive('Source batch must be a valid ID'),
+  toBatchId: z
+    .number({ error: 'Target batch must be a valid ID' })
+    .int()
+    .positive('Target batch must be a valid ID'),
+})
+
+export type BatchTransferInput = z.infer<typeof batchTransferSchema>
+
+// ── Assign Batch Schema ───────────────────────────────────────────────────────
+// Used when assigning a student to an ADDITIONAL sport/batch they are not
+// currently enrolled in (Phase 8.1A).
+
+export const assignBatchSchema = z.object({
   batchId: z
-    .number({
-      error: 'Batch must be a valid ID',
-    })
+    .number({ error: 'Batch must be a valid ID' })
     .int()
     .positive('Batch must be a valid ID'),
 })
 
-export type BatchTransferInput = z.infer<typeof batchTransferSchema>
+export type AssignBatchInput = z.infer<typeof assignBatchSchema>
+
+// ── Deactivate Sport Schema ───────────────────────────────────────────────────
+// Used when ending a student's assignment to ONE specific sport/batch
+// (Phase 8.1A). Reason is optional.
+
+export const deactivateSportSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .max(500, 'Reason must not exceed 500 characters')
+    .optional(),
+})
+
+export type DeactivateSportInput = z.infer<typeof deactivateSportSchema>

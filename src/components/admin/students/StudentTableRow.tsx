@@ -1,4 +1,4 @@
-// src/components/admin/students/StudentTableRow.tsx
+﻿// src/components/admin/students/StudentTableRow.tsx
 //
 // One row in the students table. Presentational only — no data fetching or
 // mutation logic. "View Details" is a plain next/link styled with
@@ -10,6 +10,7 @@ import { format, parseISO } from 'date-fns';
 import { buttonVariants } from '@/components/ui/button';
 import { TableRow, TableCell } from '@/components/ui/table';
 import { Avatar } from '@/components/shared/Avatar';
+import { Badge } from '@/components/ui/badge';
 import { StudentStatusBadge } from './StudentStatusBadge';
 import { cn } from '@/frontend/utils/cn';
 import type { StudentListItem } from '@/frontend/types/student';
@@ -31,13 +32,16 @@ export function StudentTableRow({ student }: StudentTableRowProps) {
         </div>
       </TableCell>
       <TableCell>
-        {student.currentBatch ? (
-          <div>
-            <p className="text-sm text-foreground">{student.currentBatch.name}</p>
-            <p className="text-xs text-muted-foreground">{student.currentBatch.sport.name}</p>
-          </div>
-        ) : (
+        {student.activeBatches.length === 0 ? (
           <span className="text-sm text-muted-foreground">No active batch</span>
+        ) : (
+          <div className="flex flex-wrap gap-1">
+            {student.activeBatches.map((b) => (
+              <Badge key={b.id} variant="outline">
+                {b.sport.name}
+              </Badge>
+            ))}
+          </div>
         )}
       </TableCell>
       <TableCell className="text-sm text-foreground">{student.phone}</TableCell>

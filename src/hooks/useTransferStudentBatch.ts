@@ -1,4 +1,4 @@
-// src/hooks/useTransferStudentBatch.ts
+﻿// src/hooks/useTransferStudentBatch.ts
 'use client';
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -12,12 +12,13 @@ interface TransferStudentBatchVariables {
 }
 
 /**
- * Transfers a student's active batch assignment.
+ * Transfers one specific active sport/batch assignment to a new batch.
  *
  * Invalidates ['students'] (list + detail) so the new batch/sport shows
- * immediately, AND DASHBOARD_QUERY_KEY, since a transfer changes batch
- * occupancy counts (Batches section, Top Batches by Occupancy) shown on the
- * admin dashboard (Phase 5.2) — same rationale as useUpdateStudentStatus.
+ * immediately, ['batches'] since currentCount changes on both the source
+ * and destination batch, AND DASHBOARD_QUERY_KEY, since a transfer changes
+ * batch occupancy counts (Batches section, Top Batches by Occupancy) shown
+ * on the admin dashboard (Phase 5.2).
  */
 export function useTransferStudentBatch() {
   const queryClient = useQueryClient();
@@ -26,6 +27,7 @@ export function useTransferStudentBatch() {
     mutationFn: ({ id, input }) => transferStudentBatch(id, input),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['students'] });
+      void queryClient.invalidateQueries({ queryKey: ['batches'] });
       void queryClient.invalidateQueries({ queryKey: DASHBOARD_QUERY_KEY });
     },
   });

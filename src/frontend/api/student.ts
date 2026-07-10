@@ -2,9 +2,9 @@
 //
 // API layer for admin Student Management. Mirrors src/frontend/api/auth.ts
 // and report.ts in shape and conventions — thin wrappers around the typed
-// get/put/patch helpers in request.ts, no business logic here.
+// get/put/patch/post helpers in request.ts, no business logic here.
 
-import { get, put, patch } from './request';
+import { get, post, put, patch } from './request';
 import type {
   StudentsListResult,
   StudentDetail,
@@ -15,6 +15,10 @@ import type {
   StudentStatusUpdateResult,
   BatchTransferInput,
   BatchTransferResult,
+  AssignBatchInput,
+  AssignBatchResult,
+  DeactivateSportInput,
+  DeactivateSportResult,
   ResetStudentPasswordInput,
   ResetStudentPasswordResult,
 } from '@/frontend/types/student';
@@ -61,15 +65,41 @@ export async function updateStudentStatus(
 
 /**
  * PATCH /api/admin/students/[id]/batch
- * Transfers the student's active batch assignment. Backend validates
- * capacity, active status, and sport status — errors surface via
- * parseApiError() same as every other mutation.
+ * Transfers ONE specific active sport/batch assignment (fromBatchId) to a
+ * different batch (toBatchId). Backend validates capacity, active status,
+ * and sport status — errors surface via parseApiError() same as every
+ * other mutation.
  */
 export async function transferStudentBatch(
   id: number,
   input: BatchTransferInput,
 ): Promise<BatchTransferResult> {
   return patch<BatchTransferResult>(`/admin/students/${id}/batch`, input);
+}
+
+/**
+ * POST /api/admin/students/[id]/batches
+ * Assigns the student to an additional sport/batch. Purely additive —
+ * does not affect any existing active assignment.
+ */
+export async function assignStudentBatch(
+  id: number,
+  input: AssignBatchInput,
+): Promise<AssignBatchResult> {
+  return post<AssignBatchResult>(`/admin/students/${id}/batches`, input);
+}
+
+/**
+ * PATCH /api/admin/students/[id]/batches/[batchId]/deactivate
+ * Ends the student's assignment to one specific sport/batch. Historical
+ * payments, receipts, and performance are unaffected.
+ */
+export async function deactivateStudentBatch(
+  id: number,
+  batchId: number,
+  input: DeactivateSportInput,
+): Promise<DeactivateSportResult> {
+  return patch<DeactivateSportResult>(`/admin/students/${id}/batches/${batchId}/deactivate`, input);
 }
 
 /**

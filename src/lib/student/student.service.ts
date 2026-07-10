@@ -1,4 +1,4 @@
-// src/lib/student/student.service.ts
+﻿// src/lib/student/student.service.ts
 // Student management business logic — called by route handlers only.
 // No HTTP concerns (no NextRequest / NextResponse).
 // Uses AppError + Errors factory pattern (not a custom service error class).
@@ -13,6 +13,8 @@ import type {
   UpdateStudentInput,
   StudentStatusInput,
   BatchTransferInput,
+  AssignBatchInput,
+  DeactivateSportInput,
 } from '@/lib/validators/student'
 import type { ResetPasswordInput } from '@/lib/validators/password'
 
@@ -61,16 +63,22 @@ export interface StudentDetail {
     status:   string
   }
   studentBatches: {
-    id:       number
-    isActive: boolean
-    joinedAt: Date
-    leftAt:   Date | null
+    id:                 number
+    isActive:           boolean
+    joinedAt:            Date
+    leftAt:              Date | null
+    deactivationReason:  string | null
+    deactivatedAt:       Date | null
     batch: {
       id:   number
       name: string
       sport: {
         id:   number
         name: string
+      }
+      coach: {
+        id:       number
+        fullName: string
       }
     }
   }[]
@@ -186,7 +194,7 @@ export async function listStudentsService(
 
 // ── getStudentService ─────────────────────────────────────────────────────────
 // Returns all studentBatches (active + inactive) for full history.
-// Route handler derives currentBatch and batchHistory from the array.
+// Route handler derives activeBatches and batchHistory from the array.
 
 export async function getStudentService(
   studentId: number
@@ -213,10 +221,12 @@ export async function getStudentService(
       },
       studentBatches: {
         select: {
-          id:       true,
-          isActive: true,
-          joinedAt: true,
-          leftAt:   true,
+          id:                 true,
+          isActive:           true,
+          joinedAt:           true,
+          leftAt:             true,
+          deactivationReason: true,
+          deactivatedAt:      true,
           batch: {
             select: {
               id:   true,
@@ -225,6 +235,12 @@ export async function getStudentService(
                 select: {
                   id:   true,
                   name: true,
+                },
+              },
+              coach: {
+                select: {
+                  id:       true,
+                  fullName: true,
                 },
               },
             },
@@ -289,10 +305,12 @@ export async function updateStudentService(
       studentBatches: {
         where:  { isActive: true },
         select: {
-          id:       true,
-          isActive: true,
-          joinedAt: true,
-          leftAt:   true,
+          id:                 true,
+          isActive:           true,
+          joinedAt:           true,
+          leftAt:             true,
+          deactivationReason: true,
+          deactivatedAt:      true,
           batch: {
             select: {
               id:   true,
@@ -301,6 +319,12 @@ export async function updateStudentService(
                 select: {
                   id:   true,
                   name: true,
+                },
+              },
+              coach: {
+                select: {
+                  id:       true,
+                  fullName: true,
                 },
               },
             },
@@ -409,61 +433,49 @@ export async function resetStudentPasswordService(
 }
 
 // ── transferStudentBatchService ───────────────────────────────────────────────
-// Transfers a student from their current active batch to a new batch.
-// All writes in a single transaction:
-//   1. Close current StudentBatch (isActive=false, leftAt=now)
-//   2. Create new StudentBatch
-//   3. Decrement old Batch.currentCount
-//   4. Increment new Batch.currentCount
+// Transfers ONE specific active sport/batch assignment (fromBatchId) to a
+// new batch (toBatchId). A student can hold several active assignments at
+// once (multi-sport), so the caller must say which one to move — this no
+// longer picks studentBatches[0].
+//
+// If the student has a prior (now-inactive) StudentBatch row for the exact
+// target batch — e.g. they left it once before and are being moved back —
+// that row is reactivated instead of inserting a new one, since
+// @@unique([studentId, batchId]) forbids a second row for the same pair.
 
 export async function transferStudentBatchService(
   studentId: number,
   input: BatchTransferInput,
   adminUserId: number
-): Promise<{ studentId: number; newBatchId: number }> {
+): Promise<{ studentId: number; fromBatchId: number; toBatchId: number }> {
 
-  const newBatchId = input.batchId
+  const { fromBatchId, toBatchId } = input
 
-  // 1. Confirm student exists
-  const student = await prisma.student.findUnique({
-    where:  { id: studentId },
-    select: {
-      id: true,
-      studentBatches: {
-        where:  { isActive: true },
-        select: { id: true, batchId: true },
-      },
-    },
-  })
-
-  if (!student) {
-    throw Errors.NOT_FOUND('Student')
-  }
-
-  // 2. Confirm student has an active batch assignment
-  const currentBatchAssignment = student.studentBatches[0]
-  if (!currentBatchAssignment) {
+  if (fromBatchId === toBatchId) {
     throw new AppError(
-      'Student does not have an active batch assignment',
-      400,
-      'VALIDATION_ERROR'
-    )
-  }
-
-  const oldBatchId = currentBatchAssignment.batchId
-
-  // 3. Prevent transfer to the same batch
-  if (oldBatchId === newBatchId) {
-    throw new AppError(
-      'Student is already assigned to this batch',
+      'Cannot transfer to the same batch',
       409,
       'ALREADY_EXISTS'
     )
   }
 
-// 4. Confirm new batch exists, belongs to active sport, is active, and has capacity
+  // 1. Confirm student has an active assignment to fromBatchId
+  const currentAssignment = await prisma.studentBatch.findFirst({
+    where:  { studentId, batchId: fromBatchId, isActive: true },
+    select: { id: true },
+  })
+
+  if (!currentAssignment) {
+    throw new AppError(
+      'Student does not have an active assignment to the source batch',
+      400,
+      'VALIDATION_ERROR'
+    )
+  }
+
+  // 2. Confirm target batch exists, belongs to active sport, is active, has capacity
   const newBatch = await prisma.batch.findUnique({
-    where:  { id: newBatchId },
+    where:  { id: toBatchId },
     select: {
       id:           true,
       isActive:     true,
@@ -496,49 +508,223 @@ export async function transferStudentBatchService(
   }
 
   if (newBatch.currentCount >= newBatch.maxCapacity) {
-    throw new AppError('Target batch is Full', 400, 'BATCH_FULL')
+    throw Errors.BATCH_FULL()
   }
 
-  // 5. Execute transfer in single transaction
+  // 3. Check for a pre-existing (inactive) row for this exact studentId+toBatchId
+  //    pair — reactivate rather than create, to respect the unique constraint.
+  const existingInactiveTarget = await prisma.studentBatch.findUnique({
+    where:  { studentId_batchId: { studentId, batchId: toBatchId } },
+    select: { id: true },
+  })
+
+  // 4. Execute transfer in a single transaction
   await prisma.$transaction(async (tx) => {
 
-    // Close current batch assignment
     await tx.studentBatch.update({
-      where: { id: currentBatchAssignment.id },
+      where: { id: currentAssignment.id },
       data: {
         isActive: false,
         leftAt:   new Date(),
       },
     })
 
-    // Create new batch assignment
-    await tx.studentBatch.create({
-      data: {
-        studentId,
-        batchId: newBatchId,
-      },
-    })
+    if (existingInactiveTarget) {
+      await tx.studentBatch.update({
+        where: { id: existingInactiveTarget.id },
+        data: {
+          isActive:           true,
+          joinedAt:           new Date(),
+          leftAt:             null,
+          deactivationReason: null,
+          deactivatedAt:      null,
+          deactivatedBy:      null,
+        },
+      })
+    } else {
+      await tx.studentBatch.create({
+        data: { studentId, batchId: toBatchId },
+      })
+    }
 
-    // Decrement old batch count
     await tx.batch.update({
-      where: { id: oldBatchId },
+      where: { id: fromBatchId },
       data:  { currentCount: { decrement: 1 } },
     })
 
-    // Increment new batch count
     await tx.batch.update({
-      where: { id: newBatchId },
+      where: { id: toBatchId },
       data:  { currentCount: { increment: 1 } },
     })
   })
 
   await safeLog('STUDENT_BATCH_TRANSFERRED', {
     studentId,
-    oldBatchId,
-    newBatchId,
+    fromBatchId,
+    toBatchId,
   }, adminUserId)
 
-  return { studentId, newBatchId }
+  return { studentId, fromBatchId, toBatchId }
+}
+
+// ── assignStudentBatchService ─────────────────────────────────────────────────
+// Assigns a student to an ADDITIONAL sport/batch they are not currently
+// enrolled in. Purely additive — does not touch any existing active
+// assignment. If the student has a prior (inactive) row for this exact
+// batch, it is reactivated rather than duplicated (unique constraint).
+
+export async function assignStudentBatchService(
+  studentId: number,
+  input: AssignBatchInput,
+  adminUserId: number
+): Promise<{ studentId: number; batchId: number }> {
+
+  const { batchId } = input
+
+  const student = await prisma.student.findUnique({
+    where:  { id: studentId },
+    select: { id: true },
+  })
+
+  if (!student) {
+    throw Errors.NOT_FOUND('Student')
+  }
+
+  const batch = await prisma.batch.findUnique({
+    where:  { id: batchId },
+    select: {
+      id:           true,
+      isActive:     true,
+      maxCapacity:  true,
+      currentCount: true,
+      sport: {
+        select: { isActive: true },
+      },
+    },
+  })
+
+  if (!batch) {
+    throw Errors.NOT_FOUND('Batch')
+  }
+
+  if (!batch.sport.isActive) {
+    throw new AppError(
+      'Cannot assign to a batch belonging to an inactive sport',
+      400,
+      'VALIDATION_ERROR'
+    )
+  }
+
+  if (!batch.isActive) {
+    throw new AppError(
+      'This batch is not currently accepting students',
+      400,
+      'VALIDATION_ERROR'
+    )
+  }
+
+  if (batch.currentCount >= batch.maxCapacity) {
+    throw Errors.BATCH_FULL()
+  }
+
+  const existingActive = await prisma.studentBatch.findFirst({
+    where:  { studentId, batchId, isActive: true },
+    select: { id: true },
+  })
+
+  if (existingActive) {
+    throw new AppError(
+      'Student is already assigned to this batch',
+      409,
+      'ALREADY_EXISTS'
+    )
+  }
+
+  await prisma.$transaction(async (tx) => {
+    const existingInactive = await tx.studentBatch.findUnique({
+      where:  { studentId_batchId: { studentId, batchId } },
+      select: { id: true },
+    })
+
+    if (existingInactive) {
+      await tx.studentBatch.update({
+        where: { id: existingInactive.id },
+        data: {
+          isActive:           true,
+          joinedAt:           new Date(),
+          leftAt:             null,
+          deactivationReason: null,
+          deactivatedAt:      null,
+          deactivatedBy:      null,
+        },
+      })
+    } else {
+      await tx.studentBatch.create({
+        data: { studentId, batchId },
+      })
+    }
+
+    await tx.batch.update({
+      where: { id: batchId },
+      data:  { currentCount: { increment: 1 } },
+    })
+  })
+
+  await safeLog('STUDENT_BATCH_ASSIGNED', { studentId, batchId }, adminUserId)
+
+  return { studentId, batchId }
+}
+
+// ── deactivateStudentSportService ─────────────────────────────────────────────
+// Ends a student's assignment to ONE specific sport/batch. Historical
+// payments, receipts, and performance remain untouched. Student stays
+// active for any other sports and continues to be able to log in.
+
+export async function deactivateStudentSportService(
+  studentId: number,
+  batchId: number,
+  input: DeactivateSportInput,
+  adminUserId: number
+): Promise<{ studentId: number; batchId: number }> {
+
+  const studentBatch = await prisma.studentBatch.findFirst({
+    where:  { studentId, batchId, isActive: true },
+    select: { id: true },
+  })
+
+  if (!studentBatch) {
+    throw new AppError(
+      'Student does not have an active assignment to this batch',
+      404,
+      'NOT_FOUND'
+    )
+  }
+
+  await prisma.$transaction(async (tx) => {
+    await tx.studentBatch.update({
+      where: { id: studentBatch.id },
+      data: {
+        isActive:           false,
+        leftAt:             new Date(),
+        deactivationReason: input.reason?.trim() || null,
+        deactivatedAt:      new Date(),
+        deactivatedBy:      adminUserId,
+      },
+    })
+
+    await tx.batch.update({
+      where: { id: batchId },
+      data:  { currentCount: { decrement: 1 } },
+    })
+  })
+
+  await safeLog('STUDENT_SPORT_DEACTIVATED', {
+    studentId,
+    batchId,
+    reason: input.reason,
+  }, adminUserId)
+
+  return { studentId, batchId }
 }
 
 // ── safeLog ───────────────────────────────────────────────────────────────────

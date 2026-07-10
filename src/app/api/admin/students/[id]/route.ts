@@ -1,4 +1,4 @@
-// src/app/api/admin/students/[id]/route.ts
+﻿// src/app/api/admin/students/[id]/route.ts
 // GET /api/admin/students/[id]  — complete student profile
 // PUT /api/admin/students/[id]  — update allowed student fields
 // Admin only. Role enforcement handled by middleware.
@@ -38,9 +38,36 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     // 2. Call service — throws NOT_FOUND if student does not exist
     const student = await getStudentService(studentId)
 
-    // 3. Derive current batch and history — studentBatches[0] may not exist
-    const currentBatchRecord = student.studentBatches.find((sb) => sb.isActive) ?? null
-    const batchHistory       = student.studentBatches.filter((sb) => !sb.isActive)
+    // 3. Split studentBatches into active assignments + history — a student
+    //    can now hold several active assignments at once (multi-sport).
+    const activeBatches = student.studentBatches
+      .filter((sb) => sb.isActive)
+      .map((sb) => ({
+        id:       sb.id,
+        joinedAt: sb.joinedAt,
+        batch: {
+          id:    sb.batch.id,
+          name:  sb.batch.name,
+          sport: sb.batch.sport,
+          coach: sb.batch.coach,
+        },
+      }))
+
+    const batchHistory = student.studentBatches
+      .filter((sb) => !sb.isActive)
+      .map((sb) => ({
+        id:                 sb.id,
+        joinedAt:           sb.joinedAt,
+        leftAt:             sb.leftAt,
+        deactivationReason: sb.deactivationReason,
+        deactivatedAt:      sb.deactivatedAt,
+        batch: {
+          id:    sb.batch.id,
+          name:  sb.batch.name,
+          sport: sb.batch.sport,
+          coach: sb.batch.coach,
+        },
+      }))
 
     // 4. Return response
     return successResponse(
@@ -55,21 +82,8 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
         joiningDate:   student.joiningDate,
         updatedAt:     student.updatedAt,
         user:          student.user,
-        currentBatch: currentBatchRecord
-          ? {
-              id:       currentBatchRecord.batch.id,
-              name:     currentBatchRecord.batch.name,
-              joinedAt: currentBatchRecord.joinedAt,
-              sport:    currentBatchRecord.batch.sport,
-            }
-          : null,
-        batchHistory: batchHistory.map((sb) => ({
-          id:       sb.batch.id,
-          name:     sb.batch.name,
-          joinedAt: sb.joinedAt,
-          leftAt:   sb.leftAt,
-          sport:    sb.batch.sport,
-        })),
+        activeBatches,
+        batchHistory,
       },
       'Student retrieved successfully'
     )
@@ -131,8 +145,17 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     // 5. Call service
     const updated = await updateStudentService(studentId, bodyParsed.data, adminUserId)
 
-    // 6. Derive current batch — null-safe
-    const currentBatchRecord = updated.studentBatches.find((sb) => sb.isActive) ?? null
+    // 6. Map active batches — no history on PUT, same convention as before
+    const activeBatches = updated.studentBatches.map((sb) => ({
+      id:       sb.id,
+      joinedAt: sb.joinedAt,
+      batch: {
+        id:    sb.batch.id,
+        name:  sb.batch.name,
+        sport: sb.batch.sport,
+        coach: sb.batch.coach,
+      },
+    }))
 
     // 7. Return response
     return successResponse(
@@ -147,14 +170,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         joiningDate:   updated.joiningDate,
         updatedAt:     updated.updatedAt,
         user:          updated.user,
-        currentBatch: currentBatchRecord
-          ? {
-              id:       currentBatchRecord.batch.id,
-              name:     currentBatchRecord.batch.name,
-              joinedAt: currentBatchRecord.joinedAt,
-              sport:    currentBatchRecord.batch.sport,
-            }
-          : null,
+        activeBatches,
       },
       'Student updated successfully'
     )

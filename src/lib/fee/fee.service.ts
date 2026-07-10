@@ -1,11 +1,11 @@
-// src/lib/fee/fee.service.ts
-// Fee management business logic — called by route handlers only.
+﻿// src/lib/fee/fee.service.ts
+// Fee management business logic â€” called by route handlers only.
 // No HTTP concerns (no NextRequest / NextResponse).
-// Uses AppError + Errors factory pattern — no FeeServiceError class.
+// Uses AppError + Errors factory pattern â€” no FeeServiceError class.
 // logger.admin() used for all fee management audit events via safeLog().
-// Services return raw Prisma types — route handlers handle serialization.
+// Services return raw Prisma types â€” route handlers handle serialization.
 // OVERDUE status is computed lazily at the service layer and never written to DB.
-// PAID status is owned by Phase 3.3 (Payment Management) — never set here.
+// PAID status is owned by Phase 3.3 (Payment Management) â€” never set here.
 
 import { Prisma, FeeStatus } from '@prisma/client'
 import { prisma }            from '@/lib/prisma'
@@ -16,7 +16,7 @@ import type {
   ListFeesInput,
 } from '@/lib/validators/fee'
 
-// ── Types ───────────────────────────────────────────────────────────────────────
+// â”€â”€ Types â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export interface FeeRecordSummary {
   id:        number
@@ -24,7 +24,7 @@ export interface FeeRecordSummary {
   year:      number
   amount:    Prisma.Decimal
   dueDate:   Date
-  status:    FeeStatus          // resolved status — may differ from raw DB value
+  status:    FeeStatus          // resolved status â€” may differ from raw DB value
   createdAt: Date
   student: {
     id:       number
@@ -50,7 +50,7 @@ export interface FeeRecordDetail {
   year:      number
   amount:    Prisma.Decimal
   dueDate:   Date
-  status:    FeeStatus          // resolved status — may differ from raw DB value
+  status:    FeeStatus          // resolved status â€” may differ from raw DB value
   createdAt: Date
   updatedAt: Date
   student: {
@@ -79,7 +79,7 @@ export interface FeeGenerationResult {
   generated: number
   skipped:   number
   total:     number
-  // TEMPORARY (Phase 8) — always populated (empty array when none). Kept
+  // TEMPORARY (Phase 8) â€” always populated (empty array when none). Kept
   // separate from `skipped` so the admin can't mistake a real multi-sport
   // billing gap for routine housekeeping (inactive student/batch, already
   // billed this month). Remove once per-batch fee generation ships.
@@ -96,12 +96,12 @@ export interface StudentFeeRecord {
   year:      number
   amount:    Prisma.Decimal
   dueDate:   Date
-  status:    FeeStatus          // resolved status — may differ from raw DB value
+  status:    FeeStatus          // resolved status â€” may differ from raw DB value
   createdAt: Date
   payments: PaymentSummary[]
 }
 
-// ── resolveFeeStatus ────────────────────────────────────────────────────────────
+// â”€â”€ resolveFeeStatus â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // Single source of truth for OVERDUE computation.
 // OVERDUE is never written to DB by Phase 3.2.
 // A PENDING record past its dueDate is returned as OVERDUE in all API responses.
@@ -114,9 +114,9 @@ export function resolveFeeStatus(status: FeeStatus, dueDate: Date): FeeStatus {
   return status
 }
 
-// ── translateStatusFilter ───────────────────────────────────────────────────────
+// â”€â”€ translateStatusFilter â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // Translates the API-level status filter into a Prisma-compatible where clause.
-// OVERDUE cannot be filtered via a direct DB column — it maps to PENDING + dueDate < now.
+// OVERDUE cannot be filtered via a direct DB column â€” it maps to PENDING + dueDate < now.
 // PENDING maps to PENDING + dueDate >= now (excludes overdue records).
 // PAID and WAIVED map directly to their DB values.
 
@@ -134,12 +134,14 @@ export function translateStatusFilter(
       return { status: FeeStatus.PAID }
     case FeeStatus.WAIVED:
       return { status: FeeStatus.WAIVED }
+    case FeeStatus.PARTIAL:
+      return { status: FeeStatus.PARTIAL }
   }
 }
 
-// ── compute3MonthWindow ─────────────────────────────────────────────────────────
+// â”€â”€ compute3MonthWindow â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // Returns current month + previous 2 months as (month, year) pairs.
-// Handles year boundary correctly — e.g. February 2027 → Dec 2026, Jan 2027, Feb 2027.
+// Handles year boundary correctly â€” e.g. February 2027 â†’ Dec 2026, Jan 2027, Feb 2027.
 // Month is 1-indexed (1 = January, 12 = December).
 
 export function compute3MonthWindow(
@@ -159,22 +161,22 @@ export function compute3MonthWindow(
   return result
 }
 
-// ── generateFeesService ─────────────────────────────────────────────────────────
+// â”€â”€ generateFeesService â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // Generates FeeRecord rows for all eligible students for the given month + year.
 //
 // Eligibility criteria (all must be true):
 //   1. User.status = ACTIVE
 //   2. StudentBatch.isActive = true
-//   3. StudentBatch → Batch.isActive = true
+//   3. StudentBatch â†’ Batch.isActive = true
 //   4. No existing FeeRecord for (studentId, month, year)
-//   5. Exactly one active StudentBatch — see blockedMultiBatch below
+//   5. Exactly one active StudentBatch â€” see blockedMultiBatch below
 //
 // Amount is snapshotted from Batch.monthlyFee at generation time.
 // dueDate is set to the last moment of the last day of the fee month.
 // Duplicate protection: createMany with skipDuplicates as final safety net.
 // Students failing eligibility criteria 1-3 are silently skipped (counted
 // in skipped). Students failing criterion 5 (multi-batch) are NOT silently
-// skipped — they are collected into blockedMultiBatch and surfaced
+// skipped â€” they are collected into blockedMultiBatch and surfaced
 // explicitly, since this represents a real billing gap, not routine
 // ineligibility. See FeeGenerationResult for details.
 
@@ -186,10 +188,10 @@ export async function generateFeesService(
   const { month, year } = input
 
   // Last day of the fee month at 23:59:59.999 UTC
-  // new Date(year, month, 0) → day 0 of next month = last day of fee month
+  // new Date(year, month, 0) â†’ day 0 of next month = last day of fee month
   const dueDate = new Date(Date.UTC(year, month, 0, 23, 59, 59, 999))
 
-  // 1. Fetch all active students with an active StudentBatch → active Batch
+  // 1. Fetch all active students with an active StudentBatch â†’ active Batch
   const eligibleStudents = await prisma.student.findMany({
     where: {
       user: {
@@ -223,7 +225,7 @@ export async function generateFeesService(
         },
         // TEMPORARY (Phase 8): take: 1 removed. FeeRecord has no batchId
         // yet, so a student with more than one active batch can't be
-        // billed correctly this cycle — see the blockedMultiBatch branch
+        // billed correctly this cycle â€” see the blockedMultiBatch branch
         // below instead of guessing which one batch to charge.
       },
     },
@@ -261,7 +263,7 @@ export async function generateFeesService(
     }
 
     // TEMPORARY (Phase 8): FeeRecord's unique constraint is
-    // (studentId, month, year), with no batchId — a student enrolled in
+    // (studentId, month, year), with no batchId â€” a student enrolled in
     // more than one active batch cannot be correctly billed under this
     // schema without either under-billing (charging for only one sport)
     // or violating the constraint (a second record for the same month).
@@ -277,10 +279,10 @@ export async function generateFeesService(
       continue
     }
 
-    // studentBatches filtered to active + active batch above — take first
+    // studentBatches filtered to active + active batch above â€” take first
     const batch = student.studentBatches[0]?.batch
     if (!batch) {
-      // Guard: no active batch resolved despite query filter — skip silently
+      // Guard: no active batch resolved despite query filter â€” skip silently
       continue
     }
 
@@ -317,7 +319,7 @@ export async function generateFeesService(
   return { month, year, generated, skipped, total, blockedMultiBatch }
 }
 
-// ── listFeesService ─────────────────────────────────────────────────────────────
+// â”€â”€ listFeesService â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // Returns paginated fee records for admin view.
 // Supports filtering by studentId, month, year, and status.
 // OVERDUE filter is translated to { status: PENDING, dueDate: { lt: now } }.
@@ -399,9 +401,9 @@ export async function listFeesService(
   }
 }
 
-// ── getFeeService ───────────────────────────────────────────────────────────────
+// â”€â”€ getFeeService â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // Returns full fee record detail including payment history.
-// Razorpay internal fields (orderId, paymentId, signature) are excluded —
+// Razorpay internal fields (orderId, paymentId, signature) are excluded â€”
 // those are Phase 3.3 concerns.
 
 export async function getFeeService(
@@ -454,11 +456,11 @@ export async function getFeeService(
   }
 }
 
-// ── waiveFeeService ─────────────────────────────────────────────────────────────
+// â”€â”€ waiveFeeService â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // Sets FeeRecord.status = WAIVED for PENDING or OVERDUE records.
-// PAID records cannot be waived — payment already processed.
+// PAID records cannot be waived â€” payment already processed.
 // WAIVED records cannot be waived again.
-// OVERDUE is checked via lazy resolution — DB value is PENDING with dueDate < now.
+// OVERDUE is checked via lazy resolution â€” DB value is PENDING with dueDate < now.
 
 export async function waiveFeeService(
   feeRecordId: number,
@@ -499,7 +501,7 @@ export async function waiveFeeService(
     )
   }
 
-  // 5. resolvedStatus is PENDING or OVERDUE — both are waivable
+  // 5. resolvedStatus is PENDING or OVERDUE â€” both are waivable
   const updated = await prisma.feeRecord.update({
     where: { id: feeRecordId },
     data:  { status: FeeStatus.WAIVED },
@@ -544,17 +546,17 @@ export async function waiveFeeService(
     year:      existing.year,
   }, adminUserId)
 
-  // WAIVED is a DB-written value — no lazy resolution needed here
+  // WAIVED is a DB-written value â€” no lazy resolution needed here
   return { ...updated, status: FeeStatus.WAIVED }
 }
 
-// ── deleteFeeService ────────────────────────────────────────────────────────────
+// â”€â”€ deleteFeeService â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // Hard-deletes a fee record.
 // Allowed ONLY when resolved status = PENDING (not yet overdue).
 // PAID, WAIVED, and OVERDUE records cannot be deleted.
-// "Admin may delete pending dues manually" — FINAL_REQUIREMENTS.
+// "Admin may delete pending dues manually" â€” FINAL_REQUIREMENTS.
 // OVERDUE is excluded because an overdue record is no longer a "pending due"
-// in the clean sense — it represents a lapsed obligation.
+// in the clean sense â€” it represents a lapsed obligation.
 
 export async function deleteFeeService(
   feeRecordId: number,
@@ -578,7 +580,7 @@ export async function deleteFeeService(
     throw Errors.NOT_FOUND('Fee record')
   }
 
-  // 2. Resolve actual status — lazy OVERDUE check
+  // 2. Resolve actual status â€” lazy OVERDUE check
   const resolvedStatus = resolveFeeStatus(existing.status, existing.dueDate)
 
   // 3. Only truly PENDING records (not overdue, not paid, not waived) may be deleted
@@ -603,13 +605,13 @@ export async function deleteFeeService(
   return { feeRecordId }
 }
 
-// ── getStudentFeesService ───────────────────────────────────────────────────────
+// â”€â”€ getStudentFeesService â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // Returns the authenticated student's fee records for the current month
 // and the previous 2 months.
-// Year boundary is handled correctly — e.g. Feb 2027 includes Dec 2026.
+// Year boundary is handled correctly â€” e.g. Feb 2027 includes Dec 2026.
 // All records have their status resolved (lazy OVERDUE applied).
 // Accepts User.id (from JWT x-user-id header) and resolves Student.id internally.
-// Matches coach module pattern — identity resolution inside service, not in route.
+// Matches coach module pattern â€” identity resolution inside service, not in route.
 
 export async function getStudentFeesService(
   userId: number
@@ -627,7 +629,7 @@ export async function getStudentFeesService(
   const studentId = student.id
   const window = compute3MonthWindow(new Date())
 
-  // Build OR conditions for the 3-month window — handles year boundary
+  // Build OR conditions for the 3-month window â€” handles year boundary
   const windowConditions = window.map(({ month, year }) => ({ month, year }))
 
   const rawFees = await prisma.feeRecord.findMany({
@@ -667,7 +669,7 @@ export async function getStudentFeesService(
   }))
 }
 
-// ── safeLog ─────────────────────────────────────────────────────────────────────
+// â”€â”€ safeLog â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // Logging failures must never break any fee management operation.
 
 async function safeLog(

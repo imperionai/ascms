@@ -1,4 +1,4 @@
-// src/app/api/admin/students/route.ts
+﻿// src/app/api/admin/students/route.ts
 // GET /api/admin/students
 // Admin only — returns paginated list of students with optional filters.
 // Role enforcement handled by middleware (ROLE_ROUTES '/api/admin' → ['ADMIN']).
@@ -31,16 +31,20 @@ export async function GET(request: NextRequest) {
     // 3. Call service
     const result = await listStudentsService(parsed.data)
 
-    // 4. Map response — studentBatches[0] may not exist
+    // 4. Map response — activeBatches replaces the old singular currentBatch/
+    //    currentSport, since a student can now hold several at once.
     const students = result.students.map((student) => ({
-      id:           student.id,
-      fullName:     student.fullName,
-      gender:       student.gender,
-      phone:        student.phone,
-      joiningDate:  student.joiningDate,
-      user:         student.user,
-      currentBatch: student.studentBatches[0]?.batch ?? null,
-      currentSport: student.studentBatches[0]?.batch?.sport ?? null,
+      id:            student.id,
+      fullName:      student.fullName,
+      gender:        student.gender,
+      phone:         student.phone,
+      joiningDate:   student.joiningDate,
+      user:          student.user,
+      activeBatches: student.studentBatches.map((sb) => ({
+        id:   sb.batch.id,
+        name: sb.batch.name,
+        sport: sb.batch.sport,
+      })),
     }))
 
     // 5. Return response

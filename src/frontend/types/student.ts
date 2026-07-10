@@ -6,6 +6,8 @@
 //   PUT   /api/admin/students/[id]        (src/app/api/admin/students/[id]/route.ts)
 //   PATCH /api/admin/students/[id]/status (src/app/api/admin/students/[id]/status/route.ts)
 //   PATCH /api/admin/students/[id]/batch  (src/app/api/admin/students/[id]/batch/route.ts)
+//   POST  /api/admin/students/[id]/batches (src/app/api/admin/students/[id]/batches/route.ts)
+//   PATCH /api/admin/students/[id]/batches/[batchId]/deactivate
 //
 // No monetary fields here, so no string/number caveat like dashboard.ts —
 // every field below matches the backend's JSON type directly.
@@ -32,28 +34,47 @@ export interface StudentSport {
   name: string;
 }
 
-/** Shape used in the list response's currentBatch/currentSport fields. */
-export interface StudentListBatch {
+export interface StudentCoach {
+  id: number;
+  fullName: string;
+}
+
+/** Shape used in the list response's activeBatches array. */
+export interface StudentActiveBatchSummary {
   id: number;
   name: string;
   sport: StudentSport;
 }
 
-/** Shape used in the detail response's currentBatch field (adds joinedAt). */
-export interface StudentCurrentBatch {
-  id: number;
-  name: string;
+/**
+ * One entry in the detail response's activeBatches array. Phase 8.1: a
+ * student can hold several of these at once (multi-sport), replacing the
+ * old singular currentBatch field.
+ */
+export interface StudentActiveBatch {
+  id: number; // StudentBatch row id
   joinedAt: string; // ISO date string
-  sport: StudentSport;
+  batch: {
+    id: number;
+    name: string;
+    sport: StudentSport;
+    coach: StudentCoach;
+  };
 }
 
 /** One entry in the detail response's batchHistory array. */
 export interface StudentBatchHistoryEntry {
   id: number;
-  name: string;
   joinedAt: string; // ISO date string
   leftAt: string | null; // ISO date string
-  sport: StudentSport;
+  deactivationReason: string | null;
+  deactivatedAt: string | null; // ISO date string
+  batch: {
+    id: number;
+    name: string;
+    sport: StudentSport;
+    coach: StudentCoach;
+  };
 }
 
 // ── List response ──────────────────────────────────────────────────────
@@ -65,8 +86,7 @@ export interface StudentListItem {
   phone: string;
   joiningDate: string; // ISO date string
   user: StudentUser;
-  currentBatch: StudentListBatch | null;
-  currentSport: StudentSport | null;
+  activeBatches: StudentActiveBatchSummary[];
 }
 
 export interface StudentsPagination {
@@ -94,13 +114,13 @@ export interface StudentDetail {
   joiningDate: string; // ISO date string
   updatedAt: string; // ISO date string
   user: StudentUser;
-  currentBatch: StudentCurrentBatch | null;
+  activeBatches: StudentActiveBatch[];
   batchHistory: StudentBatchHistoryEntry[];
 }
 
 // ── Update response ────────────────────────────────────────────────────
 // PUT /api/admin/students/[id] returns the same shape as StudentDetail
-// minus batchHistory — the route handler only derives + returns currentBatch.
+// minus batchHistory — the route handler only derives + returns activeBatches.
 
 export type StudentUpdateResult = Omit<StudentDetail, 'batchHistory'>;
 
@@ -137,13 +157,46 @@ export interface StudentStatusUpdateResult {
   status: 'ACTIVE' | 'INACTIVE';
 }
 
+// ── Batch transfer ──────────────────────────────────────────────────────
+// Phase 8.1: transfers ONE specific active sport/batch assignment
+// (fromBatchId) to a different batch (toBatchId) — a student can hold
+// several active assignments at once, so the caller must say which one.
+
 export interface BatchTransferInput {
-  batchId: number;
+  fromBatchId: number;
+  toBatchId: number;
 }
 
 export interface BatchTransferResult {
   studentId: number;
-  newBatchId: number;
+  fromBatchId: number;
+  toBatchId: number;
+}
+
+// ── Assign batch (Phase 8.1) ────────────────────────────────────────────
+// Assigns a student to an ADDITIONAL sport/batch they are not currently
+// enrolled in. Purely additive — does not affect any existing assignment.
+
+export interface AssignBatchInput {
+  batchId: number;
+}
+
+export interface AssignBatchResult {
+  studentId: number;
+  batchId: number;
+}
+
+// ── Deactivate sport (Phase 8.1) ────────────────────────────────────────
+// Ends a student's assignment to ONE specific sport/batch. Historical
+// payments, receipts, and performance remain untouched.
+
+export interface DeactivateSportInput {
+  reason?: string;
+}
+
+export interface DeactivateSportResult {
+  studentId: number;
+  batchId: number;
 }
 
 // ── Password reset ────────────────────────────────────────────────────
