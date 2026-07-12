@@ -2,6 +2,10 @@
 // GET /api/admin/reports/students — student statistics and breakdowns
 // Admin only. Role enforcement handled by middleware.
 // No business logic here — all work is in report.service.ts.
+//
+// Phase 8.1 Batch 8a: batch/sport (singular) replaced by activeBatches[] —
+// every one of a student's active enrollments is represented, not just
+// the first.
 
 import { NextRequest } from 'next/server'
 import { studentReportSchema } from '@/lib/validators/report'
@@ -33,15 +37,14 @@ export async function GET(request: NextRequest) {
         type:  result.type,
         total: result.total,
         students: result.students.map((s) => ({
-          id:          s.id,
-          fullName:    s.fullName,
-          username:    s.username,
-          phone:       s.phone,
-          joiningDate: s.joiningDate,
-          status:      s.status,
-          batch:       s.batch,
-          sport:       s.sport,
-          pendingFees: s.pendingFees?.toString() ?? null,
+          id:            s.id,
+          fullName:      s.fullName,
+          username:      s.username,
+          phone:         s.phone,
+          joiningDate:   s.joiningDate,
+          status:        s.status,
+          activeBatches: s.activeBatches,
+          pendingFees:   s.pendingFees?.toString() ?? null,
         })),
       },
       'Student report retrieved successfully'

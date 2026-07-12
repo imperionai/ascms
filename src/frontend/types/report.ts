@@ -53,6 +53,16 @@ export interface StudentReportParams {
   to?: string;
 }
 
+/**
+ * Phase 8.1 Batch 8a: replaces the old singular batch/sport fields — a
+ * student can have several active enrollments, and every one of them is
+ * represented here, not just the first.
+ */
+export interface StudentReportActiveBatch {
+  batchName: string;
+  sportName: string;
+}
+
 export interface StudentReportRow {
   id: number;
   fullName: string;
@@ -60,8 +70,7 @@ export interface StudentReportRow {
   phone: string;
   joiningDate: string; // ISO date string
   status: string;
-  batch: string | null;
-  sport: string | null;
+  activeBatches: StudentReportActiveBatch[];
   /** Only non-null when type === 'pending_fees'. */
   pendingFees: string | null;
 }

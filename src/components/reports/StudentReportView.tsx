@@ -2,10 +2,14 @@
 //
 // Single owner of useStudentReport() for the Student Report page. Holds
 // type/from/to state, composes StudentReportFilters + a students table +
-// ExportButton, and handles loading/error/retry -- same structure as
-// FinancialReportView, adapted for a tabular (not chart-based) report.
+// ExportButton, and handles loading/error/retry.
 //
-// Filter state is local React state per Phase 5.8 decision #6.
+// Filter state is local React state.
+//
+// Phase 8.1 Batch 8a: the old separate Batch/Sport columns are merged
+// into one "Sport / Batch" column listing EVERY active enrollment for a
+// student, not just the first — a multi-sport student now shows all of
+// their sports stacked in one cell rather than only one, silently.
 
 'use client';
 
@@ -26,11 +30,28 @@ import { StudentReportFilters } from './StudentReportFilters';
 import { ExportButton } from './ExportButton';
 import { formatCurrency } from '@/frontend/utils/currency';
 import { format, parseISO } from 'date-fns';
-import type { StudentReportType } from '@/frontend/types/report';
+import type { StudentReportType, StudentReportActiveBatch } from '@/frontend/types/report';
 
 const DEFAULT_TYPE: StudentReportType = 'active';
-const COLUMN_COUNT = 7;
+const COLUMN_COUNT = 6;
 const SKELETON_ROW_COUNT = 8;
+
+function ActiveBatchesCell({ activeBatches }: { activeBatches: StudentReportActiveBatch[] }) {
+  if (activeBatches.length === 0) {
+    return <span className="text-muted-foreground">—</span>;
+  }
+
+  return (
+    <div className="space-y-1">
+      {activeBatches.map((ab, i) => (
+        <div key={`${ab.sportName}-${ab.batchName}-${i}`} className="min-w-0">
+          <p className="truncate text-sm text-foreground">{ab.sportName}</p>
+          <p className="truncate text-xs text-muted-foreground">{ab.batchName}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export function StudentReportView() {
   const [type, setType] = useState<StudentReportType>(DEFAULT_TYPE);
@@ -96,8 +117,7 @@ export function StudentReportView() {
               <TableHead>Name</TableHead>
               <TableHead>Username</TableHead>
               <TableHead>Phone</TableHead>
-              <TableHead>Batch</TableHead>
-              <TableHead>Sport</TableHead>
+              <TableHead>Sport / Batch</TableHead>
               <TableHead>Joined</TableHead>
               {showPendingFeesColumn && <TableHead>Pending Fees</TableHead>}
             </TableRow>
@@ -131,8 +151,9 @@ export function StudentReportView() {
                   <TableCell className="font-medium text-foreground">{student.fullName}</TableCell>
                   <TableCell>{student.username}</TableCell>
                   <TableCell>{student.phone}</TableCell>
-                  <TableCell>{student.batch ?? '—'}</TableCell>
-                  <TableCell>{student.sport ?? '—'}</TableCell>
+                  <TableCell>
+                    <ActiveBatchesCell activeBatches={student.activeBatches} />
+                  </TableCell>
                   <TableCell>{format(parseISO(student.joiningDate), 'MMM d, yyyy')}</TableCell>
                   {showPendingFeesColumn && (
                     <TableCell>

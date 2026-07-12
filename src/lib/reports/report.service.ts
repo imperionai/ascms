@@ -14,6 +14,15 @@
 // queried Student.feeRecords now joins through Student.studentBatches[].
 // feeRecords instead, and sums pending fees across ALL of a student's sport
 // enrollments, not just one.
+//
+// Phase 8.1 Batch 8a: getStudentReport no longer assumes a single active
+// batch per student. StudentReportRow.batch/sport (singular, take: 1) is
+// replaced by activeBatches: { batchName, sportName }[] — every active
+// enrollment is represented, none silently dropped. pendingFees remains a
+// single summed value (not duplicated per enrollment) and continues to
+// include fees from now-inactive enrollments, since historical fees never
+// change on deactivation — only the *display* list of active enrollments
+// is filtered to isActive: true.
 
 import { Prisma, PaymentStatus, PaymentMethod, FeeStatus } from '@prisma/client'
 import { prisma }           from '@/lib/prisma'
@@ -131,16 +140,24 @@ export interface FinancialReport {
   breakdown: FinancialBreakdownItem[]
 }
 
+// Phase 8.1 Batch 8a: replaces the old singular batch/sport (take: 1)
+// fields — a student can have several active enrollments, and every one
+// of them must be represented, not just the first.
+
+export interface StudentReportActiveBatch {
+  batchName: string
+  sportName: string
+}
+
 export interface StudentReportRow {
-  id:           number
-  fullName:     string
-  username:     string
-  phone:        string
-  joiningDate:  Date
-  status:       string
-  batch:        string | null
-  sport:        string | null
-  pendingFees:  Prisma.Decimal | null
+  id:            number
+  fullName:      string
+  username:      string
+  phone:         string
+  joiningDate:   Date
+  status:        string
+  activeBatches: StudentReportActiveBatch[]
+  pendingFees:   Prisma.Decimal | null
 }
 
 export interface StudentReport {
@@ -705,15 +722,22 @@ export async function getFinancialReport(
 }
 
 // ── getStudentReport ─────────────────────────────────────────────────────────────
+// Phase 8.1 Batch 8a: every branch now returns activeBatches: { batchName,
+// sportName }[] instead of singular batch/sport strings — a student with
+// several active enrollments has every one of them represented, not just
+// the first. pendingFees remains a single summed value (not duplicated per
+// enrollment) and, in the pending_fees branch, continues to sum fees from
+// now-inactive enrollments too — historical fees never change on
+// deactivation. Only the displayed activeBatches list is filtered to
+// isActive: true.
 
 export async function getStudentReport(
   input: StudentReportInput
 ): Promise<StudentReport> {
 
   const { type, from, to } = input
-  const now = new Date()
 
-  const batchSelect = {
+  const activeBatchesSelect = {
     where:  { isActive: true },
     select: {
       batch: {
@@ -723,7 +747,6 @@ export async function getStudentReport(
         },
       },
     },
-    take: 1,
   }
 
   let students: StudentReportRow[] = []
@@ -738,20 +761,22 @@ export async function getStudentReport(
         phone:       true,
         joiningDate: true,
         user:        { select: { username: true, status: true } },
-        studentBatches: batchSelect,
+        studentBatches: activeBatchesSelect,
       },
       orderBy: { fullName: 'asc' },
     })
     students = raw.map((s) => ({
-      id:          s.id,
-      fullName:    s.fullName,
-      username:    s.user.username,
-      phone:       s.phone,
-      joiningDate: s.joiningDate,
-      status:      s.user.status,
-      batch:       s.studentBatches[0]?.batch.name ?? null,
-      sport:       s.studentBatches[0]?.batch.sport.name ?? null,
-      pendingFees: null,
+      id:           s.id,
+      fullName:     s.fullName,
+      username:     s.user.username,
+      phone:        s.phone,
+      joiningDate:  s.joiningDate,
+      status:       s.user.status,
+      activeBatches: s.studentBatches.map((sb) => ({
+        batchName: sb.batch.name,
+        sportName: sb.batch.sport.name,
+      })),
+      pendingFees:  null,
     }))
 
   } else if (type === 'new_registrations') {
@@ -764,31 +789,25 @@ export async function getStudentReport(
         phone:       true,
         joiningDate: true,
         user:        { select: { username: true, status: true } },
-        studentBatches: batchSelect,
+        studentBatches: activeBatchesSelect,
       },
       orderBy: { joiningDate: 'desc' },
     })
     students = raw.map((s) => ({
-      id:          s.id,
-      fullName:    s.fullName,
-      username:    s.user.username,
-      phone:       s.phone,
-      joiningDate: s.joiningDate,
-      status:      s.user.status,
-      batch:       s.studentBatches[0]?.batch.name ?? null,
-      sport:       s.studentBatches[0]?.batch.sport.name ?? null,
-      pendingFees: null,
+      id:           s.id,
+      fullName:     s.fullName,
+      username:     s.user.username,
+      phone:        s.phone,
+      joiningDate:  s.joiningDate,
+      status:       s.user.status,
+      activeBatches: s.studentBatches.map((sb) => ({
+        batchName: sb.batch.name,
+        sportName: sb.batch.sport.name,
+      })),
+      pendingFees:  null,
     }))
 
   } else if (type === 'pending_fees') {
-    // Phase 8.1: FeeRecord belongs to StudentBatch now — pending fees are
-    // fetched per-enrollment via studentBatches, then summed. The displayed
-    // batch/sport still reflects only the first enrollment (same singular-
-    // batch display limitation as the active/inactive/new_registrations
-    // branches above) — deferred to Batch 8 (Reports Cleanup) per approved
-    // scope, not fixed here. A student's pendingFees total, however, is
-    // correctly summed across ALL their enrollments, not just the
-    // displayed one — this is a correctness fix, not deferred.
     const raw = await prisma.student.findMany({
       where: {
         user: { status: 'ACTIVE' },
@@ -806,6 +825,7 @@ export async function getStudentReport(
         user:        { select: { username: true, status: true } },
         studentBatches: {
           select: {
+            isActive: true,
             batch: {
               select: {
                 name:  true,
@@ -822,12 +842,23 @@ export async function getStudentReport(
       orderBy: { fullName: 'asc' },
     })
     students = raw.map((s) => {
+      // Pending fees sum across EVERY enrollment, active or not — a
+      // pending fee from a now-deactivated sport is still owed and must
+      // never disappear from the total just because the enrollment ended.
       const allPendingFees = s.studentBatches.flatMap((sb) => sb.feeRecords)
       const pendingFees = allPendingFees.reduce(
         (sum, f) => sum.add(f.amount),
         new Prisma.Decimal(0)
       )
-      const firstBatch = s.studentBatches[0]
+      // The displayed Sport/Batch list, however, only shows CURRENTLY
+      // active enrollments — consistent with the active/inactive/
+      // new_registrations branches above.
+      const activeBatches = s.studentBatches
+        .filter((sb) => sb.isActive)
+        .map((sb) => ({
+          batchName: sb.batch.name,
+          sportName: sb.batch.sport.name,
+        }))
       return {
         id:          s.id,
         fullName:    s.fullName,
@@ -835,8 +866,7 @@ export async function getStudentReport(
         phone:       s.phone,
         joiningDate: s.joiningDate,
         status:      s.user.status,
-        batch:       firstBatch?.batch.name ?? null,
-        sport:       firstBatch?.batch.sport.name ?? null,
+        activeBatches,
         pendingFees,
       }
     })
@@ -1034,15 +1064,14 @@ export async function exportReportCsv(
     })
     filename = `students_${result.type}.csv`
     csv = toCsv(
-      ['ID', 'Full Name', 'Username', 'Phone', 'Status', 'Batch', 'Sport', 'Joining Date', 'Pending Fees (INR)'],
+      ['ID', 'Full Name', 'Username', 'Phone', 'Status', 'Sport / Batch', 'Joining Date', 'Pending Fees (INR)'],
       result.students.map((s) => [
         String(s.id),
         s.fullName,
         s.username,
         s.phone,
         s.status,
-        s.batch ?? '',
-        s.sport ?? '',
+        s.activeBatches.map((ab) => `${ab.sportName} (${ab.batchName})`).join('; '),
         s.joiningDate.toISOString().slice(0, 10),
         s.pendingFees?.toString() ?? '',
       ])
