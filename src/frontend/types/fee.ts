@@ -88,6 +88,9 @@ export interface ListFeesParams {
   page?: number;
   limit?: number;
   studentId?: number;
+  sportId?: number;
+  batchId?: number;
+  search?: string;
   month?: number;
   year?: number;
   status?: FeeStatus;
