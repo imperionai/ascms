@@ -3,7 +3,14 @@
 // or will be added (locked architecture decision, Phase 6.2).
 // This type documents the shape produced by flattening
 // StudentFeeRecord.payments[] from GET /api/student/fees on the client
-// (see useMyPaymentHistory hook, Batch 3).
+// (see useMyPaymentHistory hook).
+//
+// Phase 8.1: feeRecord.student (VerifyPaymentResult) is replaced by
+// feeRecord.studentBatch — matches payment.service.ts's paymentSelect
+// reshape. totalPaid/remainingBalance added to feeRecord.
+// StudentPaymentHistoryItem gains feeSport/feeBatch, carried over during
+// flattening from the parent StudentFeeRecord, so the history table can
+// show which sport each payment was for.
 
 import type { FeeStatus, PaymentMethod, PaymentStatus } from './student-fee';
 
@@ -34,6 +41,37 @@ export interface VerifyPaymentInput {
   feeRecordId: number;
 }
 
+export interface VerifyPaymentStudent {
+  id: number;
+  fullName: string;
+  user: {
+    username: string;
+  };
+}
+
+export interface VerifyPaymentSport {
+  id: number;
+  name: string;
+}
+
+export interface VerifyPaymentCoach {
+  id: number;
+  fullName: string;
+}
+
+export interface VerifyPaymentBatch {
+  id: number;
+  name: string;
+  sport: VerifyPaymentSport;
+  coach: VerifyPaymentCoach;
+}
+
+export interface VerifyPaymentStudentBatch {
+  id: number;
+  student: VerifyPaymentStudent;
+  batch: VerifyPaymentBatch;
+}
+
 export interface VerifyPaymentResult {
   id: number;
   feeRecordId: number;
@@ -52,13 +90,9 @@ export interface VerifyPaymentResult {
     year: number;
     amount: string;
     status: FeeStatus;
-    student: {
-      id: number;
-      fullName: string;
-      user: {
-        username: string;
-      };
-    };
+    totalPaid: string;
+    remainingBalance: string;
+    studentBatch: VerifyPaymentStudentBatch;
   };
 }
 
@@ -76,4 +110,6 @@ export interface StudentPaymentHistoryItem {
   feeRecordId: number;
   feeMonth: number;
   feeYear: number;
+  feeSport: string;
+  feeBatch: string;
 }

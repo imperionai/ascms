@@ -1,9 +1,14 @@
 // src/components/student/payments/StudentPaymentHistoryTableRow.tsx
 //
 // One row in the student's flattened payment history. Presentational
-// only. feeMonth/feeYear/feeRecordId are carried over from the parent
-// fee during flattening in useMyPaymentHistory -- not present on the raw
-// payment object from the API.
+// only. feeMonth/feeYear/feeSport/feeBatch/feeRecordId are carried over
+// from the parent fee during flattening in useMyPaymentHistory -- not
+// present on the raw payment object from the API.
+//
+// Phase 8.1: adds Sport / Batch column -- necessary now that a student
+// can have several concurrent fee records for the same month, one per
+// sport, so a flattened payment list needs to say which sport each
+// payment was for.
 
 import { TableRow, TableCell } from '@/components/ui/table';
 import { CurrencyValue } from '@/components/admin/dashboard/CurrencyValue';
@@ -38,6 +43,12 @@ export function StudentPaymentHistoryTableRow({ payment }: StudentPaymentHistory
     <TableRow>
       <TableCell className="text-sm font-medium text-foreground">
         {monthName(payment.feeMonth)} {payment.feeYear}
+      </TableCell>
+      <TableCell>
+        <div className="min-w-0">
+          <p className="truncate text-sm text-foreground">{payment.feeSport}</p>
+          <p className="truncate text-xs text-muted-foreground">{payment.feeBatch}</p>
+        </div>
       </TableCell>
       <TableCell className="text-sm text-foreground">
         <CurrencyValue amount={payment.amount} />

@@ -15,13 +15,20 @@ export interface StudentDashboardSummary {
   recentReceipts: StudentReceiptSummary[];
 }
 
+// Phase 8.1: PARTIAL is now a real, payable status -- a partially-paid fee
+// still owes money and must count toward outstanding balance and next due
+// date, same as PENDING/OVERDUE. outstandingBalance now sums
+// remainingBalance, not amount -- summing the full amount would overstate
+// what's actually owed on a PARTIAL fee.
 function computeSummary(
   fees: StudentFeeRecord[],
   receipts: StudentReceiptSummary[],
 ): StudentDashboardSummary {
-  const payable = fees.filter((fee) => fee.status === 'PENDING' || fee.status === 'OVERDUE');
+  const payable = fees.filter(
+    (fee) => fee.status === 'PENDING' || fee.status === 'OVERDUE' || fee.status === 'PARTIAL',
+  );
 
-  const outstandingBalance = payable.reduce((sum, fee) => sum + Number(fee.amount), 0);
+  const outstandingBalance = payable.reduce((sum, fee) => sum + Number(fee.remainingBalance), 0);
   const overdueCount = fees.filter((fee) => fee.status === 'OVERDUE').length;
   const pendingCount = fees.filter((fee) => fee.status === 'PENDING').length;
 
@@ -48,9 +55,8 @@ function computeSummary(
  *
  * Reuses both hooks' caches directly -- no separate fetch, no separate
  * query key. Invalidating ['student', 'fees'] or ['student', 'receipts']
- * (e.g. after a successful payment verification in Batch 5) refreshes
- * this automatically -- there is no dedicated dashboard key to invalidate
- * separately, unlike the admin DASHBOARD_QUERY_KEY.
+ * refreshes this automatically -- there is no dedicated dashboard key to
+ * invalidate separately, unlike the admin DASHBOARD_QUERY_KEY.
  */
 export function useStudentDashboardSummary() {
   const feesQuery = useMyFees();

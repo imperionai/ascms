@@ -1,9 +1,10 @@
 ﻿// src/components/student/receipts/StudentReceiptTableRow.tsx
 //
 // One row in the student's own receipt list. Presentational only.
-// Download button is inert/disabled -- mirrors the admin ReceiptTableRow
-// placeholder pattern ahead of Phase 7.1 (PDF download, manual share,
-// WhatsApp share actions).
+// Download/Share buttons are gated on receipt.pdfUrl being present.
+//
+// Phase 8.1: reshaped to receipt.payment.feeRecord.studentBatch, adds
+// Sport / Batch and Remaining Balance columns.
 
 import Link from 'next/link';
 import { Download, Share2 } from 'lucide-react';
@@ -33,17 +34,28 @@ function formatDate(iso: string): string {
 
 export function StudentReceiptTableRow({ receipt }: StudentReceiptTableRowProps) {
   const { feeRecord } = receipt.payment;
+  const { batch } = feeRecord.studentBatch;
+  const isPartial = feeRecord.status === 'PARTIAL';
 
   return (
     <TableRow>
       <TableCell className="text-sm font-medium text-foreground">
         {receipt.receiptNumber}
       </TableCell>
+      <TableCell>
+        <div className="min-w-0">
+          <p className="truncate text-sm text-foreground">{batch.sport.name}</p>
+          <p className="truncate text-xs text-muted-foreground">{batch.name}</p>
+        </div>
+      </TableCell>
       <TableCell className="text-sm text-foreground">
         {monthName(feeRecord.month)} {feeRecord.year}
       </TableCell>
       <TableCell className="text-sm text-foreground">
         <CurrencyValue amount={receipt.payment.amount} />
+      </TableCell>
+      <TableCell className="text-sm text-muted-foreground">
+        {isPartial ? <CurrencyValue amount={receipt.remainingBalance} /> : '—'}
       </TableCell>
       <TableCell className="text-sm text-muted-foreground">
         {formatDate(receipt.createdAt)}

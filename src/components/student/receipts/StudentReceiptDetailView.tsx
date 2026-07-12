@@ -1,10 +1,12 @@
 ﻿// src/components/student/receipts/StudentReceiptDetailView.tsx
 //
 // Single owner of useMyReceiptDetail(id) for the receipt detail page.
-// Displays every field confirmed from source (Phase 6.2 Decision #4):
-// receipt metadata, WhatsApp status, payment details, and fee details.
-// Download button is inert -- same Phase 7.1 placeholder pattern as
-// StudentReceiptTableRow.
+// Download button is inert -- Phase 7.1 placeholder pattern.
+//
+// Phase 8.1: reshaped to payment.feeRecord.studentBatch (student +
+// batch/sport/coach), replacing the old flat payment.feeRecord.student.
+// Adds Sport, Batch, and Coach fields, plus Remaining Balance when the
+// fee is PARTIAL.
 
 'use client';
 
@@ -87,6 +89,8 @@ export function StudentReceiptDetailView({ id }: StudentReceiptDetailViewProps) 
   // ── Loaded state ─────────────────────────────────────────────────────
   const { payment } = receipt;
   const { feeRecord } = payment;
+  const { batch } = feeRecord.studentBatch;
+  const isPartial = feeRecord.status === 'PARTIAL';
 
   return (
     <div className="space-y-4">
@@ -123,6 +127,18 @@ export function StudentReceiptDetailView({ id }: StudentReceiptDetailViewProps) 
         <CardContent className="space-y-4">
           <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
+              <dt className="text-xs text-muted-foreground">Sport</dt>
+              <dd className="text-sm font-medium text-foreground">{batch.sport.name}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Batch</dt>
+              <dd className="text-sm font-medium text-foreground">{batch.name}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Coach</dt>
+              <dd className="text-sm text-foreground">{batch.coach.fullName}</dd>
+            </div>
+            <div>
               <dt className="text-xs text-muted-foreground">Fee Period</dt>
               <dd className="text-sm font-medium text-foreground">
                 {monthName(feeRecord.month)} {feeRecord.year}
@@ -134,6 +150,14 @@ export function StudentReceiptDetailView({ id }: StudentReceiptDetailViewProps) 
                 <CurrencyValue amount={payment.amount} />
               </dd>
             </div>
+            {isPartial && (
+              <div>
+                <dt className="text-xs text-muted-foreground">Remaining Balance</dt>
+                <dd className="text-sm font-medium text-foreground">
+                  <CurrencyValue amount={receipt.remainingBalance} />
+                </dd>
+              </div>
+            )}
             <div>
               <dt className="text-xs text-muted-foreground">Payment Method</dt>
               <dd className="text-sm text-foreground">{formatMethod(payment.method)}</dd>

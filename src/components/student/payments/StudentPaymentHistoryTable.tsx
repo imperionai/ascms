@@ -1,8 +1,9 @@
 // src/components/student/payments/StudentPaymentHistoryTable.tsx
 //
 // Table shell for the student's flattened payment history. Handles
-// loading (skeleton rows) and empty states internally, same pattern as
-// StudentFeesTable/CoachStudentsTable.
+// loading (skeleton rows) and empty states internally.
+//
+// Phase 8.1: added Sport / Batch column (6 columns total, was 5).
 
 import {
   Table,
@@ -21,7 +22,7 @@ interface StudentPaymentHistoryTableProps {
   isLoading: boolean;
 }
 
-const COLUMN_COUNT = 5;
+const COLUMN_COUNT = 6;
 const SKELETON_ROW_COUNT = 3;
 
 export function StudentPaymentHistoryTable({
@@ -33,6 +34,7 @@ export function StudentPaymentHistoryTable({
       <TableHeader>
         <TableRow>
           <TableHead>Fee Period</TableHead>
+          <TableHead>Sport / Batch</TableHead>
           <TableHead>Amount</TableHead>
           <TableHead>Method</TableHead>
           <TableHead>Status</TableHead>

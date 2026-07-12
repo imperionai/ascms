@@ -2,8 +2,10 @@
 //
 // Displays the "Recent Receipts" list as a simple list rather than stat
 // cards -- variable-length data doesn't fit the fixed 4-column stat grid
-// used by DashboardSection's default gridClassName. Mirrors
-// StudentsPerBatchCard's structure exactly.
+// used by DashboardSection's default gridClassName.
+//
+// Phase 8.1: reshaped to receipt.payment.feeRecord.studentBatch, shows
+// sport alongside the fee period.
 
 import Link from 'next/link';
 import { CurrencyValue } from '@/components/admin/dashboard/CurrencyValue';
@@ -39,6 +41,7 @@ export function RecentReceiptsCard({ receipts }: RecentReceiptsCardProps) {
                 {receipt.receiptNumber}
               </Link>
               <p className="truncate text-xs text-muted-foreground">
+                {receipt.payment.feeRecord.studentBatch.batch.sport.name} ·{' '}
                 {monthName(receipt.payment.feeRecord.month)} {receipt.payment.feeRecord.year}
               </p>
             </div>

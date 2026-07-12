@@ -117,6 +117,20 @@ export interface FeeGenerationResult {
   total:     number
 }
 
+// Phase 8.1: gained studentBatch (batch/sport/coach) — the student's own
+// fees view previously had no way to distinguish which sport a fee record
+// belonged to once a student could have more than one active enrollment.
+
+export interface StudentFeeBatch {
+  name:  string
+  sport: { name: string }
+  coach: { fullName: string }
+}
+
+export interface StudentFeeStudentBatch {
+  batch: StudentFeeBatch
+}
+
 export interface StudentFeeRecord {
   id:               number
   month:            number
@@ -128,6 +142,7 @@ export interface StudentFeeRecord {
   payments:         PaymentSummary[]
   totalPaid:        Prisma.Decimal
   remainingBalance: Prisma.Decimal
+  studentBatch:     StudentFeeStudentBatch
 }
 
 // ── resolveFeeStatus ────────────────────────────────────────────────────────────
@@ -676,6 +691,12 @@ export async function deleteFeeService(
 // All records have their status resolved (lazy OVERDUE applied) and
 // totalPaid/remainingBalance computed.
 // Accepts User.id (from JWT x-user-id header) and resolves Student.id internally.
+//
+// Phase 8.1: also selects studentBatch (batch/sport/coach) — a student can
+// now have several fee records for the same month (one per sport), so the
+// student-facing fee list needs to be able to label which sport each
+// record belongs to. Only the fields needed for that label are selected —
+// no student sub-object, since the caller already knows their own identity.
 
 export async function getStudentFeesService(
   userId: number
@@ -709,6 +730,17 @@ export async function getStudentFeesService(
       dueDate:   true,
       status:    true,
       createdAt: true,
+      studentBatch: {
+        select: {
+          batch: {
+            select: {
+              name: true,
+              sport: { select: { name: true } },
+              coach: { select: { fullName: true } },
+            },
+          },
+        },
+      },
       payments: {
         select: {
           id:     true,
@@ -730,14 +762,15 @@ export async function getStudentFeesService(
   return rawFees.map((fee) => {
     const { totalPaid, remainingBalance } = computeFeeBalance(fee.amount, fee.payments)
     return {
-      id:        fee.id,
-      month:     fee.month,
-      year:      fee.year,
-      amount:    fee.amount,
-      dueDate:   fee.dueDate,
-      createdAt: fee.createdAt,
-      payments:  fee.payments,
-      status:    resolveFeeStatus(fee.status, fee.dueDate),
+      id:           fee.id,
+      month:        fee.month,
+      year:         fee.year,
+      amount:       fee.amount,
+      dueDate:      fee.dueDate,
+      createdAt:    fee.createdAt,
+      payments:     fee.payments,
+      studentBatch: fee.studentBatch,
+      status:       resolveFeeStatus(fee.status, fee.dueDate),
       totalPaid,
       remainingBalance,
     }

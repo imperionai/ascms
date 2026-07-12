@@ -3,8 +3,7 @@
 // Maps a fee record's computed status to the shared Badge's variant +
 // label. Status is already resolved server-side (OVERDUE derived from
 // PENDING + dueDate < now) -- this component never re-derives it, only
-// maps the given value to a visual. Same STATUS_CONFIG shape as
-// CoachStudentStatusBadge, scoped to this portal.
+// maps the given value to a visual.
 
 import { Badge } from '@/components/ui/badge';
 import type { FeeStatus } from '@/frontend/types/student-fee';
@@ -23,6 +22,7 @@ interface StatusConfigEntry {
 
 const STATUS_CONFIG: Record<FeeStatus, StatusConfigEntry> = {
   PENDING: { label: 'Pending', variant: 'secondary' },
+  PARTIAL: { label: 'Partial', variant: 'secondary' },
   PAID: { label: 'Paid', variant: 'default' },
   OVERDUE: { label: 'Overdue', variant: 'destructive' },
   WAIVED: { label: 'Waived', variant: 'outline' },

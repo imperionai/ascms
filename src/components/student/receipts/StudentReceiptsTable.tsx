@@ -1,8 +1,10 @@
 // src/components/student/receipts/StudentReceiptsTable.tsx
 //
 // Table shell for the student's own receipt list. Handles loading
-// (skeleton rows) and empty states internally, same pattern as
-// StudentFeesTable/CoachStudentsTable.
+// (skeleton rows) and empty states internally.
+//
+// Phase 8.1: added Sport / Batch and Remaining Balance columns (8 columns
+// total, was 6).
 
 import {
   Table,
@@ -21,7 +23,7 @@ interface StudentReceiptsTableProps {
   isLoading: boolean;
 }
 
-const COLUMN_COUNT = 6;
+const COLUMN_COUNT = 8;
 const SKELETON_ROW_COUNT = 3;
 
 export function StudentReceiptsTable({ receipts, isLoading }: StudentReceiptsTableProps) {
@@ -30,8 +32,10 @@ export function StudentReceiptsTable({ receipts, isLoading }: StudentReceiptsTab
       <TableHeader>
         <TableRow>
           <TableHead>Receipt No.</TableHead>
+          <TableHead>Sport / Batch</TableHead>
           <TableHead>Fee Period</TableHead>
           <TableHead>Amount</TableHead>
+          <TableHead>Remaining Balance</TableHead>
           <TableHead>Issued</TableHead>
           <TableHead>WhatsApp</TableHead>
           <TableHead>Action</TableHead>

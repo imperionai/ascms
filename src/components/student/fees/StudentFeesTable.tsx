@@ -1,9 +1,10 @@
 // src/components/student/fees/StudentFeesTable.tsx
 //
 // Table shell for the student's own fee list. Handles loading (skeleton
-// rows) and empty states internally, same pattern as CoachStudentsTable.
-// No search/filter params -- this endpoint always returns the fixed
-// 3-month window.
+// rows) and empty states internally. No search/filter params -- this
+// endpoint always returns the fixed 3-month window.
+//
+// Phase 8.1: added a Sport / Batch column (6 columns total, was 5).
 
 import {
   Table,
@@ -24,7 +25,7 @@ interface StudentFeesTableProps {
   payingFeeId?: number | null;
 }
 
-const COLUMN_COUNT = 5;
+const COLUMN_COUNT = 6;
 const SKELETON_ROW_COUNT = 3;
 
 export function StudentFeesTable({
@@ -38,6 +39,7 @@ export function StudentFeesTable({
       <TableHeader>
         <TableRow>
           <TableHead>Month</TableHead>
+          <TableHead>Sport / Batch</TableHead>
           <TableHead>Amount</TableHead>
           <TableHead>Due Date</TableHead>
           <TableHead>Status</TableHead>
