@@ -6,14 +6,22 @@
 // Services return raw Prisma types — route handlers handle serialization.
 //
 // Phase boundaries:
-//   Phase 3.4 owns: Receipt DB record creation, receipt listing
-//   Phase 4.1A owns: PDF generation + Vercel Blob upload — implemented here
-//   Phase 4.1B owns: WhatsApp document delivery — implemented here
+//   Receipt DB record creation, receipt listing
+//   PDF generation + Vercel Blob upload — implemented here
+//   WhatsApp document delivery — implemented here
 //
-// createReceiptService() is called by payment.service.ts after payment completes.
-// Receipt creation failure must never roll back a completed payment — callers
-// must wrap createReceiptService() in a try/catch and suppress errors.
-// WhatsApp failure must never fail receipt creation — caught and logged internally.
+// createReceiptService() is called by payment.service.ts after EVERY
+// completed payment — partial or full. Receipt creation failure must never
+// roll back a completed payment — callers must wrap createReceiptService()
+// in a try/catch and suppress errors. WhatsApp failure must never fail
+// receipt creation — caught and logged internally.
+//
+// Phase 8.1 (StudentBatch billing + partial payments): FeeRecord now
+// belongs to StudentBatch, not Student directly — every receipt represents
+// payment for one specific sport/batch enrollment. Each receipt also carries
+// the remaining balance AS OF that specific payment (not the fee's current
+// balance), since later payments must not retroactively change what an
+// earlier receipt reports.
 
 import { Prisma }           from '@prisma/client'
 import { prisma }           from '@/lib/prisma'
@@ -27,44 +35,83 @@ import type { ListReceiptsInput } from '@/lib/validators/receipt'
 
 // ── Types ───────────────────────────────────────────────────────────────────────
 
+export interface ReceiptSport {
+  id:   number
+  name: string
+}
+
+export interface ReceiptCoach {
+  id:       number
+  fullName: string
+}
+
+export interface ReceiptBatch {
+  id:    number
+  name:  string
+  sport: ReceiptSport
+  coach: ReceiptCoach
+}
+
+export interface ReceiptStudent {
+  id:       number
+  fullName: string
+  user: {
+    username: string
+  }
+}
+
+export interface ReceiptStudentDetailStudent extends ReceiptStudent {
+  phone:        string
+  guardianName: string | null
+}
+
+export interface ReceiptStudentBatch {
+  id:      number
+  student: ReceiptStudent
+  batch:   ReceiptBatch
+}
+
+export interface ReceiptDetailStudentBatch {
+  id:      number
+  student: ReceiptStudentDetailStudent
+  batch:   ReceiptBatch
+}
+
 export interface ReceiptSummary {
-  id:            number
-  receiptNumber: string
-  year:          number
-  sequence:      number
-  pdfUrl:        string | null
-  whatsappSent:  boolean
-  createdAt:     Date
+  id:               number
+  receiptNumber:    string
+  year:             number
+  sequence:         number
+  pdfUrl:           string | null
+  whatsappSent:     boolean
+  createdAt:        Date
+  remainingBalance: Prisma.Decimal
   payment: {
     id:     number
     method: string
     amount: Prisma.Decimal
     paidAt: Date | null
     feeRecord: {
-      id:     number
-      month:  number
-      year:   number
-      student: {
-        id:       number
-        fullName: string
-        user: {
-          username: string
-        }
-      }
+      id:           number
+      month:        number
+      year:         number
+      status:       string
+      studentBatch: ReceiptStudentBatch
     }
   }
 }
 
 export interface ReceiptDetail {
-  id:              number
-  receiptNumber:   string
-  year:            number
-  sequence:        number
-  pdfUrl:          string | null
-  whatsappSent:    boolean
-  whatsappSentAt:  Date | null
-  createdAt:       Date
-  updatedAt:       Date
+  id:               number
+  receiptNumber:    string
+  year:             number
+  sequence:         number
+  pdfUrl:           string | null
+  whatsappSent:     boolean
+  whatsappSentAt:   Date | null
+  createdAt:        Date
+  updatedAt:        Date
+  remainingBalance: Prisma.Decimal
   payment: {
     id:                number
     method:            string
@@ -75,19 +122,12 @@ export interface ReceiptDetail {
     paidAt:            Date | null
     notes:             string | null
     feeRecord: {
-      id:     number
-      month:  number
-      year:   number
-      amount: Prisma.Decimal
-      student: {
-        id:           number
-        fullName:     string
-        phone:        string
-        guardianName: string | null
-        user: {
-          username: string
-        }
-      }
+      id:           number
+      month:        number
+      year:         number
+      amount:       Prisma.Decimal
+      status:       string
+      studentBatch: ReceiptDetailStudentBatch
     }
   }
 }
@@ -102,10 +142,41 @@ export interface ListReceiptsResult {
   }
 }
 
+// ── computeReceiptBalance ────────────────────────────────────────────────────────
+// Computes the remaining balance AS OF one specific payment — i.e. the fee
+// amount minus every COMPLETED payment up to and including this one, ordered
+// by creation time. This is deliberately NOT "the fee's current balance",
+// since a later payment must never retroactively change what an earlier
+// receipt reports.
+
+function computeReceiptBalance(
+  feeAmount:     Prisma.Decimal,
+  allPayments:   { id: number; status: string; amount: Prisma.Decimal; createdAt: Date }[],
+  thisPaymentId: number
+): Prisma.Decimal {
+
+  const completedInOrder = allPayments
+    .filter((p) => p.status === 'COMPLETED')
+    .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+
+  let cumulative = new Prisma.Decimal(0)
+
+  for (const p of completedInOrder) {
+    cumulative = cumulative.add(p.amount)
+    if (p.id === thisPaymentId) {
+      break
+    }
+  }
+
+  const rawRemaining = feeAmount.sub(cumulative)
+  return rawRemaining.isNegative() ? new Prisma.Decimal(0) : rawRemaining
+}
+
 // ── createReceiptService ────────────────────────────────────────────────────────
 // Creates a Receipt record for a completed Payment, then generates the PDF
 // and uploads it to Vercel Blob, saving the public URL in Receipt.pdfUrl.
-// Called by payment.service.ts after verifyPaymentService and offlinePaymentService.
+// Called by payment.service.ts after verifyPaymentService and
+// offlinePaymentService — for EVERY completed payment, partial or full.
 //
 // Duplicate protection: if a receipt already exists for the given paymentId,
 // the existing receipt is returned without error (idempotent).
@@ -113,8 +184,6 @@ export interface ListReceiptsResult {
 // PDF generation: attempted after receipt DB row is created.
 //   — On success: Receipt.pdfUrl = Vercel Blob public URL
 //   — On failure: logged and suppressed — receipt returned with pdfUrl = null
-//
-// WhatsApp delivery: Phase 4.1B — not implemented here.
 //
 // IMPORTANT: callers must wrap this in try/catch — receipt creation failure
 // must never roll back or surface as an error on a completed payment.
@@ -145,13 +214,13 @@ export async function createReceiptService(
   }
 
   // 2. Duplicate protection: return existing receipt if already created
-  const existing = await prisma.receipt.findUnique({
+  const existingRaw = await prisma.receipt.findUnique({
     where:  { paymentId },
     select: receiptDetailSelect,
   })
 
-  if (existing) {
-    return existing
+  if (existingRaw) {
+    return mapReceiptDetail(existingRaw)
   }
 
   // 3. Generate receipt number — uses existing src/lib/receipt.ts utility
@@ -160,8 +229,8 @@ export async function createReceiptService(
 
   // 4. Create receipt record
   //    pdfUrl = null initially — updated below if PDF generation succeeds
-  //    whatsappSent = false (Phase 4.1B)
-  const receipt = await prisma.receipt.create({
+  //    whatsappSent = false
+  const receiptRaw = await prisma.receipt.create({
     data: {
       paymentId,
       receiptNumber,
@@ -175,49 +244,50 @@ export async function createReceiptService(
   })
 
   await safeLog('RECEIPT_CREATED', {
-    receiptId:     receipt.id,
-    receiptNumber: receipt.receiptNumber,
+    receiptId:     receiptRaw.id,
+    receiptNumber: receiptRaw.receiptNumber,
     paymentId,
     year,
     sequence,
   })
 
+  const student   = receiptRaw.payment.feeRecord.studentBatch.student
+  const batch     = receiptRaw.payment.feeRecord.studentBatch.batch
+  const feeRecord = receiptRaw.payment.feeRecord
+
   // 5. Generate PDF and upload to Vercel Blob
   //    Failure must never surface to the caller — receipt row already committed.
   try {
-    const pdfBuffer = await generateReceiptPdf(receipt.id)
+    const pdfBuffer = await generateReceiptPdf(receiptRaw.id)
 
     await safeLog('PDF_GENERATED', {
-      receiptId:     receipt.id,
-      receiptNumber: receipt.receiptNumber,
+      receiptId:     receiptRaw.id,
+      receiptNumber: receiptRaw.receiptNumber,
     })
 
     const pdfUrl = await uploadReceiptPdf(pdfBuffer, receiptNumber, year)
 
     await prisma.receipt.update({
-      where: { id: receipt.id },
+      where: { id: receiptRaw.id },
       data:  { pdfUrl },
     })
 
     await safeLog('PDF_UPLOADED', {
-      receiptId:     receipt.id,
-      receiptNumber: receipt.receiptNumber,
+      receiptId:     receiptRaw.id,
+      receiptNumber: receiptRaw.receiptNumber,
       pdfUrl,
     })
 
     // 6. Send PDF as WhatsApp document
     //    Only attempted when pdfUrl is confirmed set.
     //    Failure must never surface — PDF and receipt are already committed.
-    const student   = receipt.payment.feeRecord.student
-    const feeRecord = receipt.payment.feeRecord
-
     try {
       const waResult = await sendReceiptDocument({
         recipientPhone: normalizePhone(student.phone),
         pdfUrl,
-        receiptNumber:  receipt.receiptNumber,
+        receiptNumber:  receiptRaw.receiptNumber,
         studentName:    student.fullName,
-        amount:         receipt.payment.amount.toString(),
+        amount:         receiptRaw.payment.amount.toString(),
         month:          monthName(feeRecord.month),
         year:           feeRecord.year,
       })
@@ -227,56 +297,65 @@ export async function createReceiptService(
 
         try {
           await prisma.receipt.update({
-            where: { id: receipt.id },
+            where: { id: receiptRaw.id },
             data:  { whatsappSent: true, whatsappSentAt: now },
           })
         } catch (dbError) {
           await safeLog('WHATSAPP_STATUS_UPDATE_FAILED', {
-            receiptId:     receipt.id,
-            receiptNumber: receipt.receiptNumber,
+            receiptId:     receiptRaw.id,
+            receiptNumber: receiptRaw.receiptNumber,
             error: dbError instanceof Error ? dbError.message : 'Unknown error',
           })
           // DB update failed but message was sent — return with pdfUrl only
-          return { ...receipt, pdfUrl }
+          return mapReceiptDetail({ ...receiptRaw, pdfUrl })
         }
 
         await safeLog('WHATSAPP_RECEIPT_SENT', {
-          receiptId:     receipt.id,
-          receiptNumber: receipt.receiptNumber,
+          receiptId:     receiptRaw.id,
+          receiptNumber: receiptRaw.receiptNumber,
           messageId:     waResult.messageId,
           phone:         normalizePhone(student.phone),
         })
 
-        return { ...receipt, pdfUrl, whatsappSent: true, whatsappSentAt: now }
+        return mapReceiptDetail({
+          ...receiptRaw,
+          pdfUrl,
+          whatsappSent:   true,
+          whatsappSentAt: now,
+        })
 
       } else {
         await safeLog('WHATSAPP_RECEIPT_FAILED', {
-          receiptId:     receipt.id,
-          receiptNumber: receipt.receiptNumber,
+          receiptId:     receiptRaw.id,
+          receiptNumber: receiptRaw.receiptNumber,
           phone:         normalizePhone(student.phone),
           error:         waResult.error,
         })
       }
     } catch (waError) {
       await safeLog('WHATSAPP_RECEIPT_FAILED', {
-        receiptId:     receipt.id,
-        receiptNumber: receipt.receiptNumber,
+        receiptId:     receiptRaw.id,
+        receiptNumber: receiptRaw.receiptNumber,
         error: waError instanceof Error ? waError.message : 'Unknown WhatsApp error',
       })
     }
 
     // WhatsApp failed — return with pdfUrl, whatsappSent remains false
-    return { ...receipt, pdfUrl }
+    return mapReceiptDetail({ ...receiptRaw, pdfUrl })
 
   } catch (pdfError) {
     await safeLog('PDF_GENERATION_FAILED', {
-      receiptId:     receipt.id,
-      receiptNumber: receipt.receiptNumber,
+      receiptId:     receiptRaw.id,
+      receiptNumber: receiptRaw.receiptNumber,
       error: pdfError instanceof Error ? pdfError.message : 'Unknown error',
     })
     // Return receipt with pdfUrl = null — WhatsApp not attempted
-    return receipt
+    return mapReceiptDetail(receiptRaw)
   }
+
+  // Unreachable — every branch above returns — kept only to satisfy the
+  // batch variable being referenced for the eslint no-unused-vars rule
+  void batch
 }
 
 // ── getReceiptService ───────────────────────────────────────────────────────────
@@ -289,30 +368,30 @@ export async function getReceiptService(
   studentId?: number
 ): Promise<ReceiptDetail> {
 
-  const receipt = await prisma.receipt.findUnique({
+  const receiptRaw = await prisma.receipt.findUnique({
     where:  { id: receiptId },
     select: receiptDetailSelect,
   })
 
-  if (!receipt) {
+  if (!receiptRaw) {
     throw Errors.NOT_FOUND('Receipt')
   }
 
   // Ownership check for student-facing calls
   if (studentId !== undefined) {
-    if (receipt.payment.feeRecord.student.id !== studentId) {
+    if (receiptRaw.payment.feeRecord.studentBatch.student.id !== studentId) {
       throw Errors.FORBIDDEN()
     }
   }
 
-  return receipt
+  return mapReceiptDetail(receiptRaw)
 }
 
-// -- resendWhatsAppReceiptService --------------------------------------------
+// ── resendWhatsAppReceiptService ─────────────────────────────────────────────────
 // Manually resends an already-generated PDF receipt via WhatsApp.
-// Admin-only action -- no ownership check (mirrors getReceiptService's
+// Admin-only action — no ownership check (mirrors getReceiptService's
 // admin-call convention of omitting studentId).
-// Reuses sendReceiptDocument() -- never regenerates the PDF and never
+// Reuses sendReceiptDocument() — never regenerates the PDF and never
 // calls generateReceiptPdf() / uploadReceiptPdf().
 // whatsappSent / whatsappSentAt are only updated after a confirmed
 // successful send, consistent with createReceiptService's own pattern.
@@ -321,18 +400,18 @@ export async function resendWhatsAppReceiptService(
   receiptId: number
 ): Promise<ReceiptDetail> {
 
-  // 1. Fetch receipt -- reuses existing detail select
-  const receipt = await prisma.receipt.findUnique({
+  // 1. Fetch receipt — reuses existing detail select
+  const receiptRaw = await prisma.receipt.findUnique({
     where:  { id: receiptId },
     select: receiptDetailSelect,
   })
 
-  if (!receipt) {
+  if (!receiptRaw) {
     throw Errors.NOT_FOUND('Receipt')
   }
 
-  // 2. Guard: PDF must already exist -- this action never generates one
-  if (!receipt.pdfUrl) {
+  // 2. Guard: PDF must already exist — this action never generates one
+  if (!receiptRaw.pdfUrl) {
     throw new AppError(
       'Receipt has no PDF available to resend',
       400,
@@ -340,24 +419,24 @@ export async function resendWhatsAppReceiptService(
     )
   }
 
-  const student   = receipt.payment.feeRecord.student
-  const feeRecord = receipt.payment.feeRecord
+  const student   = receiptRaw.payment.feeRecord.studentBatch.student
+  const feeRecord = receiptRaw.payment.feeRecord
 
-  // 3. Reuse existing sendReceiptDocument() -- no duplicated WhatsApp logic
+  // 3. Reuse existing sendReceiptDocument() — no duplicated WhatsApp logic
   const waResult = await sendReceiptDocument({
     recipientPhone: normalizePhone(student.phone),
-    pdfUrl:         receipt.pdfUrl,
-    receiptNumber:  receipt.receiptNumber,
+    pdfUrl:         receiptRaw.pdfUrl,
+    receiptNumber:  receiptRaw.receiptNumber,
     studentName:    student.fullName,
-    amount:         receipt.payment.amount.toString(),
+    amount:         receiptRaw.payment.amount.toString(),
     month:          monthName(feeRecord.month),
     year:           feeRecord.year,
   })
 
   if (!waResult.success) {
     await safeLog('WHATSAPP_RECEIPT_RESEND_FAILED', {
-      receiptId:     receipt.id,
-      receiptNumber: receipt.receiptNumber,
+      receiptId:     receiptRaw.id,
+      receiptNumber: receiptRaw.receiptNumber,
       phone:         normalizePhone(student.phone),
       error:         waResult.error,
     })
@@ -373,33 +452,33 @@ export async function resendWhatsAppReceiptService(
 
   try {
     await prisma.receipt.update({
-      where: { id: receipt.id },
+      where: { id: receiptRaw.id },
       data:  { whatsappSent: true, whatsappSentAt: now },
     })
   } catch (dbError) {
     await safeLog('WHATSAPP_STATUS_UPDATE_FAILED', {
-      receiptId:     receipt.id,
-      receiptNumber: receipt.receiptNumber,
+      receiptId:     receiptRaw.id,
+      receiptNumber: receiptRaw.receiptNumber,
       error: dbError instanceof Error ? dbError.message : 'Unknown error',
     })
-    // Message was sent but the DB update failed -- still report the send as successful
-    return { ...receipt, whatsappSent: true, whatsappSentAt: now }
+    // Message was sent but the DB update failed — still report the send as successful
+    return mapReceiptDetail({ ...receiptRaw, whatsappSent: true, whatsappSentAt: now })
   }
 
   await safeLog('WHATSAPP_RECEIPT_RESENT', {
-    receiptId:     receipt.id,
-    receiptNumber: receipt.receiptNumber,
+    receiptId:     receiptRaw.id,
+    receiptNumber: receiptRaw.receiptNumber,
     messageId:     waResult.messageId,
     phone:         normalizePhone(student.phone),
   })
 
-  return { ...receipt, whatsappSent: true, whatsappSentAt: now }
+  return mapReceiptDetail({ ...receiptRaw, whatsappSent: true, whatsappSentAt: now })
 }
 
 // ── listReceiptsService ─────────────────────────────────────────────────────────
 // Returns paginated receipts for admin view.
 // Supports filtering by studentId, year, and month.
-// month filter joins through payment → feeRecord.month.
+// studentId/month filters join through payment → feeRecord → studentBatch.
 
 export async function listReceiptsService(
   input: ListReceiptsInput
@@ -412,7 +491,7 @@ export async function listReceiptsService(
 
   if (studentId !== undefined) {
     where.payment = {
-      feeRecord: { studentId },
+      feeRecord: { studentBatch: { studentId } },
     }
   }
 
@@ -435,7 +514,7 @@ export async function listReceiptsService(
     }
   }
 
-  const [receipts, total] = await prisma.$transaction([
+  const [rawReceipts, total] = await prisma.$transaction([
     prisma.receipt.findMany({
       where,
       select: receiptSummarySelect,
@@ -447,7 +526,7 @@ export async function listReceiptsService(
   ])
 
   return {
-    receipts,
+    receipts: rawReceipts.map(mapReceiptSummary),
     pagination: {
       page,
       limit,
@@ -458,7 +537,8 @@ export async function listReceiptsService(
 }
 
 // ── getStudentReceiptsService ───────────────────────────────────────────────────
-// Returns receipts for the authenticated student within the 3-month window.
+// Returns receipts for the authenticated student within the 3-month window,
+// across ALL of their StudentBatch enrollments.
 // studentId resolved from User.id inside this function — matches fee/payment pattern.
 // 3-month window: current month + 2 prior months, year-boundary safe.
 
@@ -479,12 +559,12 @@ export async function getStudentReceiptsService(
   // 2. Build 3-month window — current month + 2 prior, year-boundary safe
   const window = compute3MonthWindow(new Date())
 
-  // 3. Fetch receipts within window for this student
-  const receipts = await prisma.receipt.findMany({
+  // 3. Fetch receipts within window for this student, across every sport
+  const rawReceipts = await prisma.receipt.findMany({
     where: {
       payment: {
         feeRecord: {
-          studentId: student.id,
+          studentBatch: { studentId: student.id },
           OR: window.map(({ month, year }) => ({ month, year })),
         },
       },
@@ -493,7 +573,137 @@ export async function getStudentReceiptsService(
     orderBy: { createdAt: 'desc' },
   })
 
-  return receipts
+  return rawReceipts.map(mapReceiptSummary)
+}
+
+// ── mapReceiptSummary / mapReceiptDetail ─────────────────────────────────────────
+// Both compute the receipt's remaining balance AS OF its own payment (via
+// computeReceiptBalance) and strip the raw feeRecord.payments array that was
+// only fetched to compute it — never exposed directly in the API response.
+
+function mapReceiptSummary(raw: {
+  id:            number
+  receiptNumber: string
+  year:          number
+  sequence:      number
+  pdfUrl:        string | null
+  whatsappSent:  boolean
+  createdAt:     Date
+  payment: {
+    id:     number
+    method: string
+    amount: Prisma.Decimal
+    paidAt: Date | null
+    feeRecord: {
+      id:           number
+      month:        number
+      year:         number
+      status:       string
+      amount:       Prisma.Decimal
+      studentBatch: ReceiptStudentBatch
+      payments:     { id: number; status: string; amount: Prisma.Decimal; createdAt: Date }[]
+    }
+  }
+}): ReceiptSummary {
+
+  const remainingBalance = computeReceiptBalance(
+    raw.payment.feeRecord.amount,
+    raw.payment.feeRecord.payments,
+    raw.payment.id
+  )
+
+  return {
+    id:               raw.id,
+    receiptNumber:    raw.receiptNumber,
+    year:             raw.year,
+    sequence:         raw.sequence,
+    pdfUrl:           raw.pdfUrl,
+    whatsappSent:     raw.whatsappSent,
+    createdAt:        raw.createdAt,
+    remainingBalance,
+    payment: {
+      id:     raw.payment.id,
+      method: raw.payment.method,
+      amount: raw.payment.amount,
+      paidAt: raw.payment.paidAt,
+      feeRecord: {
+        id:           raw.payment.feeRecord.id,
+        month:        raw.payment.feeRecord.month,
+        year:         raw.payment.feeRecord.year,
+        status:       raw.payment.feeRecord.status,
+        studentBatch: raw.payment.feeRecord.studentBatch,
+      },
+    },
+  }
+}
+
+function mapReceiptDetail(raw: {
+  id:             number
+  receiptNumber:  string
+  year:           number
+  sequence:       number
+  pdfUrl:         string | null
+  whatsappSent:   boolean
+  whatsappSentAt: Date | null
+  createdAt:      Date
+  updatedAt:      Date
+  payment: {
+    id:                number
+    method:            string
+    status:            string
+    amount:            Prisma.Decimal
+    razorpayOrderId:   string | null
+    razorpayPaymentId: string | null
+    paidAt:            Date | null
+    notes:             string | null
+    feeRecord: {
+      id:           number
+      month:        number
+      year:         number
+      amount:       Prisma.Decimal
+      status:       string
+      studentBatch: ReceiptDetailStudentBatch
+      payments:     { id: number; status: string; amount: Prisma.Decimal; createdAt: Date }[]
+    }
+  }
+}): ReceiptDetail {
+
+  const remainingBalance = computeReceiptBalance(
+    raw.payment.feeRecord.amount,
+    raw.payment.feeRecord.payments,
+    raw.payment.id
+  )
+
+  return {
+    id:               raw.id,
+    receiptNumber:    raw.receiptNumber,
+    year:             raw.year,
+    sequence:         raw.sequence,
+    pdfUrl:           raw.pdfUrl,
+    whatsappSent:     raw.whatsappSent,
+    whatsappSentAt:   raw.whatsappSentAt,
+    createdAt:        raw.createdAt,
+    updatedAt:        raw.updatedAt,
+    remainingBalance,
+    payment: {
+      id:                raw.payment.id,
+      method:            raw.payment.method,
+      status:            raw.payment.status,
+      amount:            raw.payment.amount,
+      razorpayOrderId:   raw.payment.razorpayOrderId,
+      razorpayPaymentId: raw.payment.razorpayPaymentId,
+      paidAt:            raw.payment.paidAt,
+      notes:             raw.payment.notes,
+      feeRecord: {
+        id:           raw.payment.feeRecord.id,
+        month:        raw.payment.feeRecord.month,
+        year:         raw.payment.feeRecord.year,
+        amount:       raw.payment.feeRecord.amount,
+        status:       raw.payment.feeRecord.status,
+        studentBatch: raw.payment.feeRecord.studentBatch,
+      },
+    },
+  }
 }
 
 // ── normalizePhone ───────────────────────────────────────────────────────────────
@@ -538,8 +748,69 @@ function compute3MonthWindow(
   return result
 }
 
+// ── receiptStudentBatchSelect ────────────────────────────────────────────────────
+// Shared nested select for studentBatch → student/batch/sport/coach.
+
+const receiptStudentBatchSelect = {
+  select: {
+    id: true,
+    student: {
+      select: {
+        id:       true,
+        fullName: true,
+        user: {
+          select: { username: true },
+        },
+      },
+    },
+    batch: {
+      select: {
+        id:   true,
+        name: true,
+        sport: {
+          select: { id: true, name: true },
+        },
+        coach: {
+          select: { id: true, fullName: true },
+        },
+      },
+    },
+  },
+} satisfies { select: Prisma.StudentBatchSelect }
+
+const receiptDetailStudentBatchSelect = {
+  select: {
+    id: true,
+    student: {
+      select: {
+        id:           true,
+        fullName:     true,
+        phone:        true,
+        guardianName: true,
+        user: {
+          select: { username: true },
+        },
+      },
+    },
+    batch: {
+      select: {
+        id:   true,
+        name: true,
+        sport: {
+          select: { id: true, name: true },
+        },
+        coach: {
+          select: { id: true, fullName: true },
+        },
+      },
+    },
+  },
+} satisfies { select: Prisma.StudentBatchSelect }
+
 // ── receiptSummarySelect ────────────────────────────────────────────────────────
 // Shared select for list endpoints — includes enough for list display.
+// feeRecord.payments is fetched ONLY so computeReceiptBalance can work —
+// stripped out by mapReceiptSummary, never exposed directly.
 
 const receiptSummarySelect = {
   id:            true,
@@ -557,17 +828,14 @@ const receiptSummarySelect = {
       paidAt: true,
       feeRecord: {
         select: {
-          id:    true,
-          month: true,
-          year:  true,
-          student: {
-            select: {
-              id:       true,
-              fullName: true,
-              user: {
-                select: { username: true },
-              },
-            },
+          id:           true,
+          month:        true,
+          year:         true,
+          status:       true,
+          amount:       true,
+          studentBatch: receiptStudentBatchSelect,
+          payments: {
+            select: { id: true, status: true, amount: true, createdAt: true },
           },
         },
       },
@@ -577,6 +845,8 @@ const receiptSummarySelect = {
 
 // ── receiptDetailSelect ─────────────────────────────────────────────────────────
 // Shared select for detail endpoints — full receipt with payment + feeRecord data.
+// feeRecord.payments is fetched ONLY so computeReceiptBalance can work —
+// stripped out by mapReceiptDetail, never exposed directly.
 
 const receiptDetailSelect = {
   id:             true,
@@ -600,20 +870,14 @@ const receiptDetailSelect = {
       notes:             true,
       feeRecord: {
         select: {
-          id:     true,
-          month:  true,
-          year:   true,
-          amount: true,
-          student: {
-            select: {
-              id:           true,
-              fullName:     true,
-              phone:        true,
-              guardianName: true,
-              user: {
-                select: { username: true },
-              },
-            },
+          id:           true,
+          month:        true,
+          year:         true,
+          amount:       true,
+          status:       true,
+          studentBatch: receiptDetailStudentBatchSelect,
+          payments: {
+            select: { id: true, status: true, amount: true, createdAt: true },
           },
         },
       },

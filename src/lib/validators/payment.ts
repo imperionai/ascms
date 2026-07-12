@@ -1,13 +1,16 @@
-// src/lib/validators/payment.ts
+﻿// src/lib/validators/payment.ts
 // Zod validation schemas for payment management.
 // Follows src/lib/validators/fee.ts and batch.ts conventions.
-// createOrderSchema, verifyPaymentSchema, offlinePaymentSchema — unchanged from stub.
-// listPaymentsSchema — added for GET /api/admin/payments.
+// createOrderSchema, verifyPaymentSchema -- unchanged from stub.
+// listPaymentsSchema -- added for GET /api/admin/payments.
+// offlinePaymentSchema -- Phase 8.1: supports partial payments, exact-match
+// restriction removed. See offlinePaymentService for the remaining-balance
+// validation, which requires a DB read this schema doesn't have access to.
 
 import { z } from 'zod'
 import { paginationSchema } from '@/lib/validators/common'
 
-// ── Create Order Schema ─────────────────────────────────────────────────────────
+// -- Create Order Schema -----------------------------------------------------
 // Student initiates online payment for a specific fee record.
 
 export const createOrderSchema = z.object({
@@ -16,7 +19,7 @@ export const createOrderSchema = z.object({
 
 export type CreateOrderInput = z.infer<typeof createOrderSchema>
 
-// ── Verify Payment Schema ───────────────────────────────────────────────────────
+// -- Verify Payment Schema ---------------------------------------------------
 // Student submits Razorpay callback fields for signature verification.
 // feeRecordId is required to locate the existing PENDING Payment row.
 
@@ -29,21 +32,25 @@ export const verifyPaymentSchema = z.object({
 
 export type VerifyPaymentInput = z.infer<typeof verifyPaymentSchema>
 
-// ── Offline Payment Schema ──────────────────────────────────────────────────────
+// -- Offline Payment Schema ---------------------------------------------------
 // Admin manually records a cash/offline payment for a fee record.
-// amount must equal FeeRecord.amount exactly — no partial payments in v1.
+// Supports partial payments -- amount just needs to be positive; the service
+// layer validates it doesn't exceed the remaining balance (which requires a
+// DB read the validator doesn't have access to). Razorpay (ONLINE) payments
+// are not affected by this schema -- they always collect the full remaining
+// balance automatically, with no user-entered amount at all.
 
 export const offlinePaymentSchema = z.object({
   feeRecordId: z.number().int().positive(),
-  amount:      z.number().positive(),
+  amount:      z.number().positive('Amount must be greater than zero'),
   notes:       z.string().max(500).optional(),
 })
 
 export type OfflinePaymentInput = z.infer<typeof offlinePaymentSchema>
 
-// ── List Payments Schema ────────────────────────────────────────────────────────
+// -- List Payments Schema ----------------------------------------------------
 // Admin lists payment records with optional filters.
-// All numeric query params use z.coerce — query strings are always strings.
+// All numeric query params use z.coerce -- query strings are always strings.
 
 export const listPaymentsSchema = paginationSchema.extend({
   feeRecordId: z.coerce

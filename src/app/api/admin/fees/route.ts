@@ -39,14 +39,20 @@ export async function GET(request: NextRequest) {
     return successResponse(
       {
         fees: result.fees.map((fee) => ({
-          id:        fee.id,
-          month:     fee.month,
-          year:      fee.year,
-          amount:    fee.amount.toString(),
-          dueDate:   fee.dueDate,
-          status:    fee.status,
-          createdAt: fee.createdAt,
-          student:   fee.student,
+          id:               fee.id,
+          month:            fee.month,
+          year:             fee.year,
+          amount:           fee.amount.toString(),
+          dueDate:          fee.dueDate,
+          status:           fee.status,
+          createdAt:        fee.createdAt,
+          totalPaid:        fee.totalPaid.toString(),
+          remainingBalance: fee.remainingBalance.toString(),
+          studentBatch: {
+            id: fee.studentBatch.id,
+            student: fee.studentBatch.student,
+            batch: fee.studentBatch.batch,
+          },
         })),
         pagination: result.pagination,
       },

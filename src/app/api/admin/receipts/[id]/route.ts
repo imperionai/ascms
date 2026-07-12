@@ -42,6 +42,7 @@ export async function GET(
         whatsappSentAt: receipt.whatsappSentAt,
         createdAt:      receipt.createdAt,
         updatedAt:      receipt.updatedAt,
+        remainingBalance: receipt.remainingBalance.toString(),
         payment: {
           id:                receipt.payment.id,
           method:            receipt.payment.method,
@@ -56,12 +57,17 @@ export async function GET(
             month:  receipt.payment.feeRecord.month,
             year:   receipt.payment.feeRecord.year,
             amount: receipt.payment.feeRecord.amount.toString(),
-            student: {
-              id:           receipt.payment.feeRecord.student.id,
-              fullName:     receipt.payment.feeRecord.student.fullName,
-              phone:        receipt.payment.feeRecord.student.phone,
-              guardianName: receipt.payment.feeRecord.student.guardianName,
-              user:         receipt.payment.feeRecord.student.user,
+            status: receipt.payment.feeRecord.status,
+            studentBatch: {
+              id: receipt.payment.feeRecord.studentBatch.id,
+              student: {
+                id:           receipt.payment.feeRecord.studentBatch.student.id,
+                fullName:     receipt.payment.feeRecord.studentBatch.student.fullName,
+                phone:        receipt.payment.feeRecord.studentBatch.student.phone,
+                guardianName: receipt.payment.feeRecord.studentBatch.student.guardianName,
+                user:         receipt.payment.feeRecord.studentBatch.student.user,
+              },
+              batch: receipt.payment.feeRecord.studentBatch.batch,
             },
           },
         },

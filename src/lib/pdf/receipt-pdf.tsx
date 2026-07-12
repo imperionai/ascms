@@ -257,6 +257,7 @@ export interface ReceiptPdfData {
   studentPhone:  string
   batchName:     string
   sportName:     string
+  coachName:     string
   feeMonth:      number    // 1-indexed
   feeYear:       number
   amountPaid:    string    // pre-serialised decimal e.g. "1500.00"
@@ -321,6 +322,10 @@ export function ReceiptPdf({ data }: { data: ReceiptPdfData }) {
             <View style={styles.row}>
               <Text style={styles.label}>Batch</Text>
               <Text style={styles.value}>{data.batchName}</Text>
+            </View>
+            <View style={styles.row}>
+              <Text style={styles.label}>Coach</Text>
+              <Text style={styles.value}>{data.coachName}</Text>
             </View>
           </View>
 

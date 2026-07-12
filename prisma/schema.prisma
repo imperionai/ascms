@@ -99,7 +99,6 @@ model Student {
 
   user           User           @relation(fields: [userId], references: [id])
   studentBatches StudentBatch[]
-  feeRecords     FeeRecord[]
   performances   Performance[]
 
   @@map("students")
@@ -169,28 +168,29 @@ model StudentBatch {
   createdAt          DateTime  @default(now())
   updatedAt          DateTime  @updatedAt
 
-  student Student @relation(fields: [studentId], references: [id])
-  batch   Batch   @relation(fields: [batchId], references: [id])
+  student    Student     @relation(fields: [studentId], references: [id])
+  batch      Batch       @relation(fields: [batchId], references: [id])
+  feeRecords FeeRecord[]
 
   @@unique([studentId, batchId])
   @@map("student_batches")
 }
 
 model FeeRecord {
-  id        Int       @id @default(autoincrement())
-  studentId Int
-  month     Int
-  year      Int
-  amount    Decimal   @db.Decimal(10, 2)
-  dueDate   DateTime
-  status    FeeStatus @default(PENDING)
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
+  id             Int       @id @default(autoincrement())
+  studentBatchId Int
+  month          Int
+  year           Int
+  amount         Decimal   @db.Decimal(10, 2)
+  dueDate        DateTime
+  status         FeeStatus @default(PENDING)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
 
-  student  Student   @relation(fields: [studentId], references: [id])
-  payments Payment[]
+  studentBatch StudentBatch @relation(fields: [studentBatchId], references: [id])
+  payments     Payment[]
 
-  @@unique([studentId, month, year])
+  @@unique([studentBatchId, month, year])
   @@map("fee_records")
 }
 

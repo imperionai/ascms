@@ -1,11 +1,24 @@
 ﻿// src/lib/fee/fee.service.ts
-// Fee management business logic â€” called by route handlers only.
+// Fee management business logic — called by route handlers only.
 // No HTTP concerns (no NextRequest / NextResponse).
-// Uses AppError + Errors factory pattern â€” no FeeServiceError class.
+// Uses AppError + Errors factory pattern — no FeeServiceError class.
 // logger.admin() used for all fee management audit events via safeLog().
-// Services return raw Prisma types â€” route handlers handle serialization.
+// Services return raw Prisma types — route handlers handle serialization.
 // OVERDUE status is computed lazily at the service layer and never written to DB.
-// PAID status is owned by Phase 3.3 (Payment Management) â€” never set here.
+// PAID/PARTIAL are written by payment.service.ts after a payment completes —
+// never set here.
+//
+// Phase 8.1 (StudentBatch billing redesign): FeeRecord now belongs to
+// StudentBatch, not Student directly — one FeeRecord per sport enrollment
+// per month. The former blockedMultiBatch safeguard is gone entirely: every
+// active StudentBatch is independently and correctly billable, so there is
+// nothing left to guess or block.
+//
+// Total Paid / Remaining Balance are ALWAYS computed on read from the
+// payments already being returned — never stored as columns on FeeRecord.
+// This is the one thing kept dynamic per the locked architecture decision;
+// FeeRecord.status itself (PENDING/PARTIAL/PAID/WAIVED) remains a written
+// column, same pattern as it always has been, updated by payment.service.ts.
 
 import { Prisma, FeeStatus } from '@prisma/client'
 import { prisma }            from '@/lib/prisma'
@@ -16,23 +29,37 @@ import type {
   ListFeesInput,
 } from '@/lib/validators/fee'
 
-// â”€â”€ Types â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Types ─────────────────────────────────────────────────────────────────────
 
-export interface FeeRecordSummary {
-  id:        number
-  month:     number
-  year:      number
-  amount:    Prisma.Decimal
-  dueDate:   Date
-  status:    FeeStatus          // resolved status â€” may differ from raw DB value
-  createdAt: Date
-  student: {
-    id:       number
-    fullName: string
-    user: {
-      username: string
-    }
+export interface FeeRecordSport {
+  id:   number
+  name: string
+}
+
+export interface FeeRecordCoach {
+  id:       number
+  fullName: string
+}
+
+export interface FeeRecordBatch {
+  id:    number
+  name:  string
+  sport: FeeRecordSport
+  coach: FeeRecordCoach
+}
+
+export interface FeeRecordStudent {
+  id:       number
+  fullName: string
+  user: {
+    username: string
   }
+}
+
+export interface FeeRecordStudentBatch {
+  id:      number
+  student: FeeRecordStudent
+  batch:   FeeRecordBatch
 }
 
 export interface PaymentSummary {
@@ -44,23 +71,32 @@ export interface PaymentSummary {
   notes:  string | null
 }
 
+export interface FeeRecordSummary {
+  id:               number
+  month:            number
+  year:             number
+  amount:           Prisma.Decimal
+  dueDate:          Date
+  status:           FeeStatus          // resolved status — may differ from raw DB value
+  createdAt:        Date
+  studentBatch:     FeeRecordStudentBatch
+  totalPaid:        Prisma.Decimal
+  remainingBalance: Prisma.Decimal
+}
+
 export interface FeeRecordDetail {
-  id:        number
-  month:     number
-  year:      number
-  amount:    Prisma.Decimal
-  dueDate:   Date
-  status:    FeeStatus          // resolved status â€” may differ from raw DB value
-  createdAt: Date
-  updatedAt: Date
-  student: {
-    id:       number
-    fullName: string
-    user: {
-      username: string
-    }
-  }
-  payments: PaymentSummary[]
+  id:               number
+  month:            number
+  year:             number
+  amount:           Prisma.Decimal
+  dueDate:          Date
+  status:           FeeStatus          // resolved status — may differ from raw DB value
+  createdAt:        Date
+  updatedAt:        Date
+  studentBatch:     FeeRecordStudentBatch
+  payments:         PaymentSummary[]
+  totalPaid:        Prisma.Decimal
+  remainingBalance: Prisma.Decimal
 }
 
 export interface ListFeesResult {
@@ -79,33 +115,26 @@ export interface FeeGenerationResult {
   generated: number
   skipped:   number
   total:     number
-  // TEMPORARY (Phase 8) â€” always populated (empty array when none). Kept
-  // separate from `skipped` so the admin can't mistake a real multi-sport
-  // billing gap for routine housekeeping (inactive student/batch, already
-  // billed this month). Remove once per-batch fee generation ships.
-  blockedMultiBatch: {
-    studentId:   number
-    studentName: string
-    batchCount:  number
-  }[]
 }
 
 export interface StudentFeeRecord {
-  id:        number
-  month:     number
-  year:      number
-  amount:    Prisma.Decimal
-  dueDate:   Date
-  status:    FeeStatus          // resolved status â€” may differ from raw DB value
-  createdAt: Date
-  payments: PaymentSummary[]
+  id:               number
+  month:            number
+  year:             number
+  amount:           Prisma.Decimal
+  dueDate:          Date
+  status:           FeeStatus          // resolved status — may differ from raw DB value
+  createdAt:        Date
+  payments:         PaymentSummary[]
+  totalPaid:        Prisma.Decimal
+  remainingBalance: Prisma.Decimal
 }
 
-// â”€â”€ resolveFeeStatus â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── resolveFeeStatus ────────────────────────────────────────────────────────────
 // Single source of truth for OVERDUE computation.
-// OVERDUE is never written to DB by Phase 3.2.
+// OVERDUE is never written to DB.
 // A PENDING record past its dueDate is returned as OVERDUE in all API responses.
-// PAID and WAIVED pass through unchanged.
+// PARTIAL, PAID, and WAIVED pass through unchanged.
 
 export function resolveFeeStatus(status: FeeStatus, dueDate: Date): FeeStatus {
   if (status === FeeStatus.PENDING && dueDate < new Date()) {
@@ -114,11 +143,34 @@ export function resolveFeeStatus(status: FeeStatus, dueDate: Date): FeeStatus {
   return status
 }
 
-// â”€â”€ translateStatusFilter â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── computeFeeBalance ───────────────────────────────────────────────────────────
+// Total Paid / Remaining Balance are always derived here from the payments
+// array already being returned by the caller — never stored as columns.
+// Only COMPLETED payments count toward the total; PENDING/FAILED/REFUNDED
+// payment attempts do not reduce the balance.
+
+export function computeFeeBalance(
+  amount:   Prisma.Decimal,
+  payments: { status: string; amount: Prisma.Decimal }[]
+): { totalPaid: Prisma.Decimal; remainingBalance: Prisma.Decimal } {
+
+  const totalPaid = payments
+    .filter((p) => p.status === 'COMPLETED')
+    .reduce((sum, p) => sum.add(p.amount), new Prisma.Decimal(0))
+
+  const rawRemaining = amount.sub(totalPaid)
+  const remainingBalance = rawRemaining.isNegative()
+    ? new Prisma.Decimal(0)
+    : rawRemaining
+
+  return { totalPaid, remainingBalance }
+}
+
+// ── translateStatusFilter ────────────────────────────────────────────────────────
 // Translates the API-level status filter into a Prisma-compatible where clause.
-// OVERDUE cannot be filtered via a direct DB column â€” it maps to PENDING + dueDate < now.
+// OVERDUE cannot be filtered via a direct DB column — it maps to PENDING + dueDate < now.
 // PENDING maps to PENDING + dueDate >= now (excludes overdue records).
-// PAID and WAIVED map directly to their DB values.
+// PARTIAL, PAID, and WAIVED map directly to their DB values.
 
 export function translateStatusFilter(
   status: FeeStatus
@@ -139,9 +191,9 @@ export function translateStatusFilter(
   }
 }
 
-// â”€â”€ compute3MonthWindow â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── compute3MonthWindow ───────────────────────────────────────────────────────────
 // Returns current month + previous 2 months as (month, year) pairs.
-// Handles year boundary correctly â€” e.g. February 2027 â†’ Dec 2026, Jan 2027, Feb 2027.
+// Handles year boundary correctly — e.g. February 2027 → Dec 2026, Jan 2027, Feb 2027.
 // Month is 1-indexed (1 = January, 12 = December).
 
 export function compute3MonthWindow(
@@ -161,24 +213,54 @@ export function compute3MonthWindow(
   return result
 }
 
-// â”€â”€ generateFeesService â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// Generates FeeRecord rows for all eligible students for the given month + year.
+// ── feeRecordStudentBatchSelect ─────────────────────────────────────────────────
+// Shared nested select for studentBatch → student/batch/sport/coach, used by
+// every fee query below. Kept as one constant so the shape only needs
+// updating in one place if it ever changes.
+
+const feeRecordStudentBatchSelect = {
+  select: {
+    id: true,
+    student: {
+      select: {
+        id:       true,
+        fullName: true,
+        user: {
+          select: { username: true },
+        },
+      },
+    },
+    batch: {
+      select: {
+        id:   true,
+        name: true,
+        sport: {
+          select: { id: true, name: true },
+        },
+        coach: {
+          select: { id: true, fullName: true },
+        },
+      },
+    },
+  },
+} satisfies { select: Prisma.StudentBatchSelect }
+
+// ── generateFeesService ──────────────────────────────────────────────────────────
+// Generates FeeRecord rows for every eligible StudentBatch for the given
+// month + year — one FeeRecord per active sport enrollment, not per student.
 //
 // Eligibility criteria (all must be true):
-//   1. User.status = ACTIVE
+//   1. Student's User.status = ACTIVE
 //   2. StudentBatch.isActive = true
-//   3. StudentBatch â†’ Batch.isActive = true
-//   4. No existing FeeRecord for (studentId, month, year)
-//   5. Exactly one active StudentBatch â€” see blockedMultiBatch below
+//   3. StudentBatch → Batch.isActive = true
+//   4. No existing FeeRecord for (studentBatchId, month, year)
 //
 // Amount is snapshotted from Batch.monthlyFee at generation time.
 // dueDate is set to the last moment of the last day of the fee month.
 // Duplicate protection: createMany with skipDuplicates as final safety net.
-// Students failing eligibility criteria 1-3 are silently skipped (counted
-// in skipped). Students failing criterion 5 (multi-batch) are NOT silently
-// skipped â€” they are collected into blockedMultiBatch and surfaced
-// explicitly, since this represents a real billing gap, not routine
-// ineligibility. See FeeGenerationResult for details.
+// Ineligible StudentBatch rows are silently skipped (counted in skipped) —
+// there is no longer any category of "blocked" enrollment; a StudentBatch
+// is either eligible and billed, or ineligible and skipped.
 
 export async function generateFeesService(
   input:       GenerateFeeInput,
@@ -188,121 +270,80 @@ export async function generateFeesService(
   const { month, year } = input
 
   // Last day of the fee month at 23:59:59.999 UTC
-  // new Date(year, month, 0) â†’ day 0 of next month = last day of fee month
+  // new Date(year, month, 0) → day 0 of next month = last day of fee month
   const dueDate = new Date(Date.UTC(year, month, 0, 23, 59, 59, 999))
 
-  // 1. Fetch all active students with an active StudentBatch â†’ active Batch
-  const eligibleStudents = await prisma.student.findMany({
+  // 1. Fetch every active StudentBatch belonging to an active student and an
+  //    active batch — each row is independently billable.
+  const eligibleBatches = await prisma.studentBatch.findMany({
     where: {
-      user: {
-        status: 'ACTIVE',
+      isActive: true,
+      student: {
+        user: { status: 'ACTIVE' },
       },
-      studentBatches: {
-        some: {
-          isActive: true,
-          batch: {
-            isActive: true,
-          },
-        },
+      batch: {
+        isActive: true,
       },
     },
     select: {
       id: true,
-      fullName: true,
-      studentBatches: {
-        where: {
-          isActive: true,
-          batch: {
-            isActive: true,
-          },
-        },
+      batch: {
         select: {
-          batch: {
-            select: {
-              monthlyFee: true,
-            },
-          },
+          monthlyFee: true,
         },
-        // TEMPORARY (Phase 8): take: 1 removed. FeeRecord has no batchId
-        // yet, so a student with more than one active batch can't be
-        // billed correctly this cycle â€” see the blockedMultiBatch branch
-        // below instead of guessing which one batch to charge.
       },
     },
   })
 
-  const total = eligibleStudents.length
+  const total = eligibleBatches.length
 
   if (total === 0) {
     throw new AppError(
-      'No eligible students found for fee generation',
+      'No eligible student batches found for fee generation',
       404,
       'NOT_FOUND'
     )
   }
 
-  // 2. Find students who already have a fee record for this month + year
+  // 2. Find StudentBatch rows that already have a fee record for this month + year
   const existingRecords = await prisma.feeRecord.findMany({
     where: {
       month,
       year,
-      studentId: { in: eligibleStudents.map((s) => s.id) },
+      studentBatchId: { in: eligibleBatches.map((sb) => sb.id) },
     },
-    select: { studentId: true },
+    select: { studentBatchId: true },
   })
 
-  const existingStudentIds = new Set(existingRecords.map((r) => r.studentId))
+  const existingStudentBatchIds = new Set(
+    existingRecords.map((r) => r.studentBatchId)
+  )
 
-  // 3. Build create payloads for students without an existing record
+  // 3. Build create payloads for enrollments without an existing record
   const toCreate: Prisma.FeeRecordCreateManyInput[] = []
-  const blockedMultiBatch: FeeGenerationResult['blockedMultiBatch'] = []
 
-  for (const student of eligibleStudents) {
-    if (existingStudentIds.has(student.id)) {
-      continue
-    }
-
-    // TEMPORARY (Phase 8): FeeRecord's unique constraint is
-    // (studentId, month, year), with no batchId â€” a student enrolled in
-    // more than one active batch cannot be correctly billed under this
-    // schema without either under-billing (charging for only one sport)
-    // or violating the constraint (a second record for the same month).
-    // Rather than guess, this case is blocked and surfaced explicitly to
-    // the admin instead of silently skipped. Remove once per-batch fee
-    // generation (FeeRecord.batchId + widened unique constraint) ships.
-    if (student.studentBatches.length > 1) {
-      blockedMultiBatch.push({
-        studentId: student.id,
-        studentName: student.fullName,
-        batchCount: student.studentBatches.length,
-      })
-      continue
-    }
-
-    // studentBatches filtered to active + active batch above â€” take first
-    const batch = student.studentBatches[0]?.batch
-    if (!batch) {
-      // Guard: no active batch resolved despite query filter â€” skip silently
+  for (const studentBatch of eligibleBatches) {
+    if (existingStudentBatchIds.has(studentBatch.id)) {
       continue
     }
 
     toCreate.push({
-      studentId: student.id,
+      studentBatchId: studentBatch.id,
       month,
       year,
-      amount:  batch.monthlyFee,
+      amount:  studentBatch.batch.monthlyFee,
       dueDate,
       status:  FeeStatus.PENDING,
     })
   }
 
-  const skipped   = total - toCreate.length - blockedMultiBatch.length
+  const skipped   = total - toCreate.length
   const generated = toCreate.length
 
   // 4. Bulk insert with skipDuplicates as final safety net against race conditions
   if (toCreate.length > 0) {
     await prisma.feeRecord.createMany({
-      data:          toCreate,
+      data:           toCreate,
       skipDuplicates: true,
     })
   }
@@ -313,18 +354,19 @@ export async function generateFeesService(
     generated,
     skipped,
     total,
-    blockedMultiBatch,
   }, adminUserId)
 
-  return { month, year, generated, skipped, total, blockedMultiBatch }
+  return { month, year, generated, skipped, total }
 }
 
-// â”€â”€ listFeesService â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── listFeesService ──────────────────────────────────────────────────────────────
 // Returns paginated fee records for admin view.
-// Supports filtering by studentId, month, year, and status.
+// Supports filtering by studentId (joins through studentBatch), month, year,
+// and status.
 // OVERDUE filter is translated to { status: PENDING, dueDate: { lt: now } }.
 // PENDING filter is translated to { status: PENDING, dueDate: { gte: now } }.
-// All returned records have their status resolved before returning.
+// All returned records have their status resolved before returning, and
+// totalPaid/remainingBalance computed from their payments.
 
 export async function listFeesService(
   input: ListFeesInput
@@ -336,7 +378,7 @@ export async function listFeesService(
   const where: Prisma.FeeRecordWhereInput = {}
 
   if (studentId !== undefined) {
-    where.studentId = studentId
+    where.studentBatch = { studentId }
   }
 
   if (month !== undefined) {
@@ -362,22 +404,21 @@ export async function listFeesService(
         dueDate:   true,
         status:    true,
         createdAt: true,
-        student: {
+        studentBatch: feeRecordStudentBatchSelect,
+        payments: {
           select: {
-            id:       true,
-            fullName: true,
-            user: {
-              select: {
-                username: true,
-              },
-            },
+            id:     true,
+            method: true,
+            status: true,
+            amount: true,
+            paidAt: true,
+            notes:  true,
           },
         },
       },
       orderBy: [
         { year:  'desc' },
         { month: 'desc' },
-        { student: { fullName: 'asc' } },
       ],
       skip,
       take: limit,
@@ -385,10 +426,21 @@ export async function listFeesService(
     prisma.feeRecord.count({ where }),
   ])
 
-  const fees: FeeRecordSummary[] = rawFees.map((fee) => ({
-    ...fee,
-    status: resolveFeeStatus(fee.status, fee.dueDate),
-  }))
+  const fees: FeeRecordSummary[] = rawFees.map((fee) => {
+    const { totalPaid, remainingBalance } = computeFeeBalance(fee.amount, fee.payments)
+    return {
+      id:           fee.id,
+      month:        fee.month,
+      year:         fee.year,
+      amount:       fee.amount,
+      dueDate:      fee.dueDate,
+      createdAt:    fee.createdAt,
+      studentBatch: fee.studentBatch,
+      status:       resolveFeeStatus(fee.status, fee.dueDate),
+      totalPaid,
+      remainingBalance,
+    }
+  })
 
   return {
     fees,
@@ -401,10 +453,11 @@ export async function listFeesService(
   }
 }
 
-// â”€â”€ getFeeService â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// Returns full fee record detail including payment history.
-// Razorpay internal fields (orderId, paymentId, signature) are excluded â€”
-// those are Phase 3.3 concerns.
+// ── getFeeService ────────────────────────────────────────────────────────────────
+// Returns full fee record detail including payment history and computed
+// totalPaid/remainingBalance.
+// Razorpay internal fields (orderId, paymentId, signature) are excluded —
+// those are payment.service.ts concerns.
 
 export async function getFeeService(
   feeRecordId: number
@@ -421,17 +474,7 @@ export async function getFeeService(
       status:    true,
       createdAt: true,
       updatedAt: true,
-      student: {
-        select: {
-          id:       true,
-          fullName: true,
-          user: {
-            select: {
-              username: true,
-            },
-          },
-        },
-      },
+      studentBatch: feeRecordStudentBatchSelect,
       payments: {
         select: {
           id:     true,
@@ -450,17 +493,30 @@ export async function getFeeService(
     throw Errors.NOT_FOUND('Fee record')
   }
 
+  const { totalPaid, remainingBalance } = computeFeeBalance(raw.amount, raw.payments)
+
   return {
-    ...raw,
-    status: resolveFeeStatus(raw.status, raw.dueDate),
+    id:           raw.id,
+    month:        raw.month,
+    year:         raw.year,
+    amount:       raw.amount,
+    dueDate:      raw.dueDate,
+    createdAt:    raw.createdAt,
+    updatedAt:    raw.updatedAt,
+    studentBatch: raw.studentBatch,
+    payments:     raw.payments,
+    status:       resolveFeeStatus(raw.status, raw.dueDate),
+    totalPaid,
+    remainingBalance,
   }
 }
 
-// â”€â”€ waiveFeeService â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── waiveFeeService ──────────────────────────────────────────────────────────────
 // Sets FeeRecord.status = WAIVED for PENDING or OVERDUE records.
-// PAID records cannot be waived â€” payment already processed.
+// PAID and PARTIAL records cannot be waived — payment already in progress
+// or completed.
 // WAIVED records cannot be waived again.
-// OVERDUE is checked via lazy resolution â€” DB value is PENDING with dueDate < now.
+// OVERDUE is checked via lazy resolution — DB value is PENDING with dueDate < now.
 
 export async function waiveFeeService(
   feeRecordId: number,
@@ -471,12 +527,12 @@ export async function waiveFeeService(
   const existing = await prisma.feeRecord.findUnique({
     where:  { id: feeRecordId },
     select: {
-      id:       true,
-      status:   true,
-      dueDate:  true,
-      studentId: true,
-      month:    true,
-      year:     true,
+      id:             true,
+      status:         true,
+      dueDate:        true,
+      studentBatchId: true,
+      month:          true,
+      year:           true,
     },
   })
 
@@ -487,8 +543,8 @@ export async function waiveFeeService(
   // 2. Resolve actual status (catches lazy OVERDUE)
   const resolvedStatus = resolveFeeStatus(existing.status, existing.dueDate)
 
-  // 3. Guard: cannot waive a PAID record
-  if (resolvedStatus === FeeStatus.PAID) {
+  // 3. Guard: cannot waive a PAID or PARTIAL record — payment already in progress
+  if (resolvedStatus === FeeStatus.PAID || resolvedStatus === FeeStatus.PARTIAL) {
     throw Errors.DUPLICATE_PAYMENT()
   }
 
@@ -501,7 +557,7 @@ export async function waiveFeeService(
     )
   }
 
-  // 5. resolvedStatus is PENDING or OVERDUE â€” both are waivable
+  // 5. resolvedStatus is PENDING or OVERDUE — both are waivable
   const updated = await prisma.feeRecord.update({
     where: { id: feeRecordId },
     data:  { status: FeeStatus.WAIVED },
@@ -514,17 +570,7 @@ export async function waiveFeeService(
       status:    true,
       createdAt: true,
       updatedAt: true,
-      student: {
-        select: {
-          id:       true,
-          fullName: true,
-          user: {
-            select: {
-              username: true,
-            },
-          },
-        },
-      },
+      studentBatch: feeRecordStudentBatchSelect,
       payments: {
         select: {
           id:     true,
@@ -541,22 +587,38 @@ export async function waiveFeeService(
 
   await safeLog('FEE_WAIVED', {
     feeRecordId,
-    studentId: existing.studentId,
-    month:     existing.month,
-    year:      existing.year,
+    studentBatchId: existing.studentBatchId,
+    month:          existing.month,
+    year:           existing.year,
   }, adminUserId)
 
-  // WAIVED is a DB-written value â€” no lazy resolution needed here
-  return { ...updated, status: FeeStatus.WAIVED }
+  const { totalPaid, remainingBalance } = computeFeeBalance(updated.amount, updated.payments)
+
+  // WAIVED is a DB-written value — no lazy resolution needed here
+  return {
+    id:           updated.id,
+    month:        updated.month,
+    year:         updated.year,
+    amount:       updated.amount,
+    dueDate:      updated.dueDate,
+    createdAt:    updated.createdAt,
+    updatedAt:    updated.updatedAt,
+    studentBatch: updated.studentBatch,
+    payments:     updated.payments,
+    status:       FeeStatus.WAIVED,
+    totalPaid,
+    remainingBalance,
+  }
 }
 
-// â”€â”€ deleteFeeService â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── deleteFeeService ──────────────────────────────────────────────────────────────
 // Hard-deletes a fee record.
 // Allowed ONLY when resolved status = PENDING (not yet overdue).
-// PAID, WAIVED, and OVERDUE records cannot be deleted.
-// "Admin may delete pending dues manually" â€” FINAL_REQUIREMENTS.
+// PARTIAL, PAID, WAIVED, and OVERDUE records cannot be deleted.
+// "Admin may delete pending dues manually" — FINAL_REQUIREMENTS.
 // OVERDUE is excluded because an overdue record is no longer a "pending due"
-// in the clean sense â€” it represents a lapsed obligation.
+// in the clean sense — it represents a lapsed obligation. PARTIAL is
+// excluded because a payment has already been recorded against it.
 
 export async function deleteFeeService(
   feeRecordId: number,
@@ -567,12 +629,12 @@ export async function deleteFeeService(
   const existing = await prisma.feeRecord.findUnique({
     where:  { id: feeRecordId },
     select: {
-      id:        true,
-      status:    true,
-      dueDate:   true,
-      studentId: true,
-      month:     true,
-      year:      true,
+      id:             true,
+      status:         true,
+      dueDate:        true,
+      studentBatchId: true,
+      month:          true,
+      year:           true,
     },
   })
 
@@ -580,10 +642,11 @@ export async function deleteFeeService(
     throw Errors.NOT_FOUND('Fee record')
   }
 
-  // 2. Resolve actual status â€” lazy OVERDUE check
+  // 2. Resolve actual status — lazy OVERDUE check
   const resolvedStatus = resolveFeeStatus(existing.status, existing.dueDate)
 
-  // 3. Only truly PENDING records (not overdue, not paid, not waived) may be deleted
+  // 3. Only truly PENDING records (not overdue, not partial, not paid, not
+  //    waived) may be deleted
   if (resolvedStatus !== FeeStatus.PENDING) {
     throw Errors.VALIDATION_ERROR(
       'Only pending fee records can be deleted'
@@ -597,21 +660,22 @@ export async function deleteFeeService(
 
   await safeLog('FEE_DELETED', {
     feeRecordId,
-    studentId: existing.studentId,
-    month:     existing.month,
-    year:      existing.year,
+    studentBatchId: existing.studentBatchId,
+    month:          existing.month,
+    year:           existing.year,
   }, adminUserId)
 
   return { feeRecordId }
 }
 
-// â”€â”€ getStudentFeesService â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// Returns the authenticated student's fee records for the current month
-// and the previous 2 months.
-// Year boundary is handled correctly â€” e.g. Feb 2027 includes Dec 2026.
-// All records have their status resolved (lazy OVERDUE applied).
+// ── getStudentFeesService ──────────────────────────────────────────────────────────
+// Returns the authenticated student's fee records — across every one of
+// their StudentBatch enrollments — for the current month and the previous
+// 2 months.
+// Year boundary is handled correctly — e.g. Feb 2027 includes Dec 2026.
+// All records have their status resolved (lazy OVERDUE applied) and
+// totalPaid/remainingBalance computed.
 // Accepts User.id (from JWT x-user-id header) and resolves Student.id internally.
-// Matches coach module pattern â€” identity resolution inside service, not in route.
 
 export async function getStudentFeesService(
   userId: number
@@ -629,12 +693,12 @@ export async function getStudentFeesService(
   const studentId = student.id
   const window = compute3MonthWindow(new Date())
 
-  // Build OR conditions for the 3-month window â€” handles year boundary
+  // Build OR conditions for the 3-month window — handles year boundary
   const windowConditions = window.map(({ month, year }) => ({ month, year }))
 
   const rawFees = await prisma.feeRecord.findMany({
     where: {
-      studentId,
+      studentBatch: { studentId },
       OR: windowConditions,
     },
     select: {
@@ -663,13 +727,24 @@ export async function getStudentFeesService(
     ],
   })
 
-  return rawFees.map((fee) => ({
-    ...fee,
-    status: resolveFeeStatus(fee.status, fee.dueDate),
-  }))
+  return rawFees.map((fee) => {
+    const { totalPaid, remainingBalance } = computeFeeBalance(fee.amount, fee.payments)
+    return {
+      id:        fee.id,
+      month:     fee.month,
+      year:      fee.year,
+      amount:    fee.amount,
+      dueDate:   fee.dueDate,
+      createdAt: fee.createdAt,
+      payments:  fee.payments,
+      status:    resolveFeeStatus(fee.status, fee.dueDate),
+      totalPaid,
+      remainingBalance,
+    }
+  })
 }
 
-// â”€â”€ safeLog â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── safeLog ───────────────────────────────────────────────────────────────────
 // Logging failures must never break any fee management operation.
 
 async function safeLog(

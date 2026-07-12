@@ -1,4 +1,4 @@
-// src/lib/reports/report.service.ts
+﻿// src/lib/reports/report.service.ts
 // Reports & Analytics business logic — called by route handlers only.
 // No HTTP concerns (no NextRequest / NextResponse).
 // Uses AppError + Errors factory pattern.
@@ -8,6 +8,12 @@
 //
 // OVERDUE is computed lazily: status=PENDING + dueDate < now().
 // Consistent with fee.service.ts — OVERDUE is never stored in DB.
+//
+// Phase 8.1 (StudentBatch billing redesign): FeeRecord belongs to
+// StudentBatch now, not Student directly. Every place that previously
+// queried Student.feeRecords now joins through Student.studentBatches[].
+// feeRecords instead, and sums pending fees across ALL of a student's sport
+// enrollments, not just one.
 
 import { Prisma, PaymentStatus, PaymentMethod, FeeStatus } from '@prisma/client'
 import { prisma }           from '@/lib/prisma'
@@ -466,20 +472,30 @@ export async function getDashboardStats(): Promise<DashboardStats> {
     }),
 
     // ── Top 10 students with highest pending dues ──
+    // Phase 8.1: FeeRecord belongs to StudentBatch now, not Student
+    // directly — joins through studentBatches. A student's total due is
+    // summed across every one of their sport enrollments' pending fees,
+    // not just one.
     prisma.student.findMany({
       where: {
-        user:    { status: 'ACTIVE' },
-        feeRecords: {
-          some: { status: FeeStatus.PENDING },
+        user: { status: 'ACTIVE' },
+        studentBatches: {
+          some: {
+            feeRecords: { some: { status: FeeStatus.PENDING } },
+          },
         },
       },
       select: {
         id:       true,
         fullName: true,
         user:     { select: { username: true } },
-        feeRecords: {
-          where:  { status: FeeStatus.PENDING },
-          select: { amount: true },
+        studentBatches: {
+          select: {
+            feeRecords: {
+              where:  { status: FeeStatus.PENDING },
+              select: { amount: true },
+            },
+          },
         },
       },
     }),
@@ -536,9 +552,13 @@ export async function getDashboardStats(): Promise<DashboardStats> {
     .slice(0, 5)
 
   // ── Process top students with pending dues ──
+  // Sums pending fees across ALL of a student's sport enrollments — a
+  // multi-sport student's total due reflects every active enrollment, not
+  // just one.
   const topStudentsDue: TopStudentDue[] = topPendingStudents
     .map((s) => {
-      const totalDue = s.feeRecords.reduce(
+      const allPendingFees = s.studentBatches.flatMap((sb) => sb.feeRecords)
+      const totalDue = allPendingFees.reduce(
         (sum, f) => sum.add(f.amount),
         new Prisma.Decimal(0)
       )
@@ -547,7 +567,7 @@ export async function getDashboardStats(): Promise<DashboardStats> {
         fullName:     s.fullName,
         username:     s.user.username,
         totalDue,
-        pendingCount: s.feeRecords.length,
+        pendingCount: allPendingFees.length,
       }
     })
     .sort((a, b) => b.totalDue.comparedTo(a.totalDue))
@@ -761,10 +781,22 @@ export async function getStudentReport(
     }))
 
   } else if (type === 'pending_fees') {
+    // Phase 8.1: FeeRecord belongs to StudentBatch now — pending fees are
+    // fetched per-enrollment via studentBatches, then summed. The displayed
+    // batch/sport still reflects only the first enrollment (same singular-
+    // batch display limitation as the active/inactive/new_registrations
+    // branches above) — deferred to Batch 8 (Reports Cleanup) per approved
+    // scope, not fixed here. A student's pendingFees total, however, is
+    // correctly summed across ALL their enrollments, not just the
+    // displayed one — this is a correctness fix, not deferred.
     const raw = await prisma.student.findMany({
       where: {
-        user:       { status: 'ACTIVE' },
-        feeRecords: { some: { status: FeeStatus.PENDING } },
+        user: { status: 'ACTIVE' },
+        studentBatches: {
+          some: {
+            feeRecords: { some: { status: FeeStatus.PENDING } },
+          },
+        },
       },
       select: {
         id:          true,
@@ -772,19 +804,30 @@ export async function getStudentReport(
         phone:       true,
         joiningDate: true,
         user:        { select: { username: true, status: true } },
-        studentBatches: batchSelect,
-        feeRecords: {
-          where:  { status: FeeStatus.PENDING },
-          select: { amount: true },
+        studentBatches: {
+          select: {
+            batch: {
+              select: {
+                name:  true,
+                sport: { select: { name: true } },
+              },
+            },
+            feeRecords: {
+              where:  { status: FeeStatus.PENDING },
+              select: { amount: true },
+            },
+          },
         },
       },
       orderBy: { fullName: 'asc' },
     })
     students = raw.map((s) => {
-      const pendingFees = s.feeRecords.reduce(
+      const allPendingFees = s.studentBatches.flatMap((sb) => sb.feeRecords)
+      const pendingFees = allPendingFees.reduce(
         (sum, f) => sum.add(f.amount),
         new Prisma.Decimal(0)
       )
+      const firstBatch = s.studentBatches[0]
       return {
         id:          s.id,
         fullName:    s.fullName,
@@ -792,8 +835,8 @@ export async function getStudentReport(
         phone:       s.phone,
         joiningDate: s.joiningDate,
         status:      s.user.status,
-        batch:       s.studentBatches[0]?.batch.name ?? null,
-        sport:       s.studentBatches[0]?.batch.sport.name ?? null,
+        batch:       firstBatch?.batch.name ?? null,
+        sport:       firstBatch?.batch.sport.name ?? null,
         pendingFees,
       }
     })

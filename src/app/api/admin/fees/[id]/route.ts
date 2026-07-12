@@ -32,16 +32,22 @@ export async function GET(
     // 3. Return response — serialize Prisma.Decimal amount to string
     return successResponse(
       {
-        id:        fee.id,
-        month:     fee.month,
-        year:      fee.year,
-        amount:    fee.amount.toString(),
-        dueDate:   fee.dueDate,
-        status:    fee.status,
-        createdAt: fee.createdAt,
-        updatedAt: fee.updatedAt,
-        student:   fee.student,
-        payments:  fee.payments.map((payment) => ({
+        id:               fee.id,
+        month:            fee.month,
+        year:             fee.year,
+        amount:           fee.amount.toString(),
+        dueDate:          fee.dueDate,
+        status:           fee.status,
+        createdAt:        fee.createdAt,
+        updatedAt:        fee.updatedAt,
+        totalPaid:        fee.totalPaid.toString(),
+        remainingBalance: fee.remainingBalance.toString(),
+        studentBatch: {
+          id: fee.studentBatch.id,
+          student: fee.studentBatch.student,
+          batch: fee.studentBatch.batch,
+        },
+        payments: fee.payments.map((payment) => ({
           id:     payment.id,
           method: payment.method,
           status: payment.status,

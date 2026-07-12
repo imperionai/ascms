@@ -1,17 +1,29 @@
-// src/lib/payment/payment.service.ts
-// Payment management business logic — called by route handlers only.
+﻿// src/lib/payment/payment.service.ts
+// Payment management business logic -- called by route handlers only.
 // No HTTP concerns (no NextRequest / NextResponse).
-// Uses AppError + Errors factory pattern — no PaymentServiceError class.
+// Uses AppError + Errors factory pattern -- no PaymentServiceError class.
 // logger.payment() used for all payment audit events via safeLog().
-// Services return raw Prisma types — route handlers handle serialization.
+// Services return raw Prisma types -- route handlers handle serialization.
 //
 // Phase boundaries:
-//   Phase 3.3 owns: Payment creation, verification, offline recording, FeeRecord → PAID
-//   Phase 3.4 owns: Receipt generation — createReceiptService called here after completion
-//   Phase 4.1 owns: WhatsApp delivery (not here)
+//   Payment creation, verification, offline recording, FeeRecord status updates
+//   Receipt generation -- createReceiptService called here after completion
+//   WhatsApp delivery (not here)
 //
-// OVERDUE is checked lazily inline — no import from fee.service.ts.
-// Partial payments are NOT supported in ASCMS v1.
+// OVERDUE/PARTIAL/PAID status transitions are computed inline here -- no
+// import of resolveFeeStatus from fee.service.ts, since lazy OVERDUE
+// resolution remains that module's concern. computeFeeBalance IS imported
+// from fee.service.ts -- it's a pure Decimal calculation with no business
+// ownership attached, and duplicating balance math in two files would be
+// worse than this one narrow, explicit import.
+//
+// Phase 8.1 (StudentBatch billing + partial payments):
+//   - FeeRecord now belongs to StudentBatch, not Student directly.
+//   - Partial payments are supported for OFFLINE payments only. Razorpay
+//     (ONLINE) always collects the full remaining balance of a FeeRecord --
+//     no partial online payment UI or workflow exists or is planned.
+//   - Total Paid / Remaining Balance are always computed from COMPLETED
+//     Payment rows, never stored as columns.
 
 import crypto                         from 'crypto'
 import Razorpay                       from 'razorpay'
@@ -20,6 +32,7 @@ import { Prisma, FeeStatus,
 import { prisma }                     from '@/lib/prisma'
 import { logger }                     from '@/lib/logger'
 import { AppError, Errors }           from '@/lib/errors'
+import { computeFeeBalance }          from '@/lib/fee/fee.service'
 import type {
   CreateOrderInput,
   VerifyPaymentInput,
@@ -28,7 +41,38 @@ import type {
 } from '@/lib/validators/payment'
 import { createReceiptService } from '@/lib/receipt/receipt.service'
 
-// ── Types ───────────────────────────────────────────────────────────────────────
+// -- Types ------------------------------------------------------------------
+
+export interface PaymentFeeRecordSport {
+  id:   number
+  name: string
+}
+
+export interface PaymentFeeRecordCoach {
+  id:       number
+  fullName: string
+}
+
+export interface PaymentFeeRecordBatch {
+  id:    number
+  name:  string
+  sport: PaymentFeeRecordSport
+  coach: PaymentFeeRecordCoach
+}
+
+export interface PaymentFeeRecordStudent {
+  id:       number
+  fullName: string
+  user: {
+    username: string
+  }
+}
+
+export interface PaymentFeeRecordStudentBatch {
+  id:      number
+  student: PaymentFeeRecordStudent
+  batch:   PaymentFeeRecordBatch
+}
 
 export interface PaymentRecord {
   id:                number
@@ -43,18 +87,14 @@ export interface PaymentRecord {
   createdAt:         Date
   updatedAt:         Date
   feeRecord: {
-    id:     number
-    month:  number
-    year:   number
-    amount: Prisma.Decimal
-    status: FeeStatus
-    student: {
-      id:       number
-      fullName: string
-      user: {
-        username: string
-      }
-    }
+    id:               number
+    month:            number
+    year:             number
+    amount:           Prisma.Decimal
+    status:           FeeStatus
+    studentBatch:     PaymentFeeRecordStudentBatch
+    totalPaid:        Prisma.Decimal
+    remainingBalance: Prisma.Decimal
   }
 }
 
@@ -76,8 +116,8 @@ export interface ListPaymentsResult {
   }
 }
 
-// ── Razorpay client ─────────────────────────────────────────────────────────────
-// Instantiated once — env vars validated at runtime on first use.
+// -- Razorpay client ----------------------------------------------------------
+// Instantiated once -- env vars validated at runtime on first use.
 
 function getRazorpayClient(): Razorpay {
   const keyId     = process.env.RAZORPAY_KEY_ID
@@ -94,13 +134,15 @@ function getRazorpayClient(): Razorpay {
   return new Razorpay({ key_id: keyId, key_secret: keySecret })
 }
 
-// ── resolveFeePayability ────────────────────────────────────────────────────────
-// Inline lazy OVERDUE check — no import from fee.service.ts.
+// -- resolveFeePayability -------------------------------------------------------
+// Inline lazy OVERDUE check -- no import of resolveFeeStatus from fee.service.ts.
 // Returns the resolved status for guard purposes only.
-// PENDING (not overdue) → payable
-// OVERDUE (PENDING + dueDate < now) → payable (late payment accepted)
-// PAID   → throw DUPLICATE_PAYMENT
-// WAIVED → throw VALIDATION_ERROR
+// PENDING (not overdue) -> payable
+// OVERDUE (PENDING + dueDate < now) -> payable (late payment accepted)
+// PARTIAL -> payable (remaining balance still owed) -- falls through unchanged,
+//           same as PENDING/OVERDUE; no explicit branch needed
+// PAID   -> throw DUPLICATE_PAYMENT
+// WAIVED -> throw VALIDATION_ERROR
 
 function resolveFeePayability(
   status:  FeeStatus,
@@ -121,20 +163,85 @@ function resolveFeePayability(
     )
   }
 
-  // PENDING (on time) and OVERDUE (lazy) are both payable — no action needed
+  // PENDING (on time), OVERDUE (lazy), and PARTIAL are all payable -- no
+  // action needed for any of them.
   void isOverdue
 }
 
-// ── createOrderService ──────────────────────────────────────────────────────────
+// -- mapPaymentRecord ------------------------------------------------------------
+// Attaches computed totalPaid/remainingBalance onto the nested feeRecord and
+// strips the raw payments array that was only fetched to compute them --
+// shared by every function below that returns a PaymentRecord.
+
+function mapPaymentRecord(raw: {
+  id:                number
+  feeRecordId:       number
+  method:            PaymentMethod
+  status:            PaymentStatus
+  amount:            Prisma.Decimal
+  razorpayOrderId:   string | null
+  razorpayPaymentId: string | null
+  paidAt:            Date | null
+  notes:             string | null
+  createdAt:         Date
+  updatedAt:         Date
+  feeRecord: {
+    id:           number
+    month:        number
+    year:         number
+    amount:       Prisma.Decimal
+    status:       FeeStatus
+    studentBatch: PaymentFeeRecordStudentBatch
+    payments:     { status: PaymentStatus; amount: Prisma.Decimal }[]
+  }
+}): PaymentRecord {
+
+  const { totalPaid, remainingBalance } = computeFeeBalance(
+    raw.feeRecord.amount,
+    raw.feeRecord.payments
+  )
+
+  return {
+    id:                raw.id,
+    feeRecordId:       raw.feeRecordId,
+    method:            raw.method,
+    status:            raw.status,
+    amount:            raw.amount,
+    razorpayOrderId:   raw.razorpayOrderId,
+    razorpayPaymentId: raw.razorpayPaymentId,
+    paidAt:            raw.paidAt,
+    notes:             raw.notes,
+    createdAt:         raw.createdAt,
+    updatedAt:         raw.updatedAt,
+    feeRecord: {
+      id:               raw.feeRecord.id,
+      month:            raw.feeRecord.month,
+      year:             raw.feeRecord.year,
+      amount:           raw.feeRecord.amount,
+      status:           raw.feeRecord.status,
+      studentBatch:     raw.feeRecord.studentBatch,
+      totalPaid,
+      remainingBalance,
+    },
+  }
+}
+
+// -- createOrderService ----------------------------------------------------------
 // Creates a Razorpay order for an online payment.
 // Creates a Payment row with status=PENDING to track the attempt.
 // The frontend uses the returned orderId to open the Razorpay checkout.
 //
+// Razorpay always collects the CURRENT REMAINING BALANCE of the fee record --
+// not necessarily FeeRecord.amount. If an offline partial payment already
+// reduced what's owed, the online order reflects that lower amount. There is
+// no partial-online-payment path; the order is always for "whatever is left".
+//
 // Flow:
 //   1. Validate fee record exists and is payable
-//   2. Create Razorpay order via SDK
-//   3. Create Payment row (status=PENDING, method=ONLINE)
-//   4. Return orderId + paymentId to frontend
+//   2. Compute remaining balance from existing COMPLETED payments
+//   3. Create Razorpay order for the remaining balance
+//   4. Create Payment row (status=PENDING, method=ONLINE, amount=remaining balance)
+//   5. Return orderId + paymentId to frontend
 
 export async function createOrderService(
   input:  CreateOrderInput,
@@ -143,7 +250,6 @@ export async function createOrderService(
 
   const { feeRecordId } = input
 
-  // 1. Fetch fee record
   const feeRecord = await prisma.feeRecord.findUnique({
     where:  { id: feeRecordId },
     select: {
@@ -151,13 +257,18 @@ export async function createOrderService(
       amount:  true,
       status:  true,
       dueDate: true,
-      student: {
+      studentBatch: {
         select: {
-          id: true,
-          user: {
-            select: { id: true },
+          student: {
+            select: {
+              id: true,
+              user: { select: { id: true } },
+            },
           },
         },
+      },
+      payments: {
+        select: { status: true, amount: true },
       },
     },
   })
@@ -166,23 +277,25 @@ export async function createOrderService(
     throw Errors.NOT_FOUND('Fee record')
   }
 
-  // 2. Guard: only the fee record's student can initiate payment
-  if (feeRecord.student.user.id !== userId) {
+  if (feeRecord.studentBatch.student.user.id !== userId) {
     throw Errors.FORBIDDEN()
   }
 
-  // 3. Guard: check payability (throws on PAID or WAIVED)
   resolveFeePayability(feeRecord.status, feeRecord.dueDate)
 
-  // 4. Create Razorpay order
-  //    amount in paise (Razorpay requires smallest currency unit)
+  const { remainingBalance } = computeFeeBalance(feeRecord.amount, feeRecord.payments)
+
+  if (remainingBalance.lte(0)) {
+    throw Errors.DUPLICATE_PAYMENT()
+  }
+
   const razorpay  = getRazorpayClient()
-  const amountNum = Number(feeRecord.amount.toString())
+  const amountNum = Number(remainingBalance.toString())
 
   let order: { id: string; amount: number; currency: string }
   try {
     order = await razorpay.orders.create({
-      amount:   Math.round(amountNum * 100),  // convert ₹ to paise
+      amount:   Math.round(amountNum * 100),
       currency: 'INR',
       receipt:  `fee_${feeRecordId}`,
     }) as { id: string; amount: number; currency: string }
@@ -194,13 +307,12 @@ export async function createOrderService(
     )
   }
 
-  // 5. Create Payment row to track this attempt
   const payment = await prisma.payment.create({
     data: {
       feeRecordId,
-      method:         PaymentMethod.ONLINE,
-      status:         PaymentStatus.PENDING,
-      amount:         feeRecord.amount,
+      method:          PaymentMethod.ONLINE,
+      status:          PaymentStatus.PENDING,
+      amount:          remainingBalance,
       razorpayOrderId: order.id,
     },
     select: { id: true },
@@ -210,26 +322,30 @@ export async function createOrderService(
     paymentId:   payment.id,
     feeRecordId,
     orderId:     order.id,
-    amount:      feeRecord.amount.toString(),
+    amount:      remainingBalance.toString(),
   }, userId)
 
   return {
     orderId:     order.id,
-    amount:      feeRecord.amount,
+    amount:      remainingBalance,
     currency:    'INR',
     feeRecordId,
     paymentId:   payment.id,
   }
 }
 
-// ── verifyPaymentService ────────────────────────────────────────────────────────
+// -- verifyPaymentService ----------------------------------------------------------
 // Verifies Razorpay signature and completes the payment.
-// Updates the existing PENDING Payment row — does NOT create a new row.
+// Updates the existing PENDING Payment row -- does NOT create a new row.
+//
+// After marking the Payment COMPLETED, FeeRecord.status is set by
+// recomputing the balance from ALL completed payments (including this one),
+// not by blindly setting PAID.
 //
 // Flow:
 //   1. Verify HMAC-SHA256 signature
 //   2. Find existing PENDING Payment row for this feeRecordId
-//   3. On success: transaction → Payment=COMPLETED + FeeRecord=PAID
+//   3. On success: transaction -> Payment=COMPLETED + FeeRecord status recomputed
 //   4. On failure: Payment=FAILED, FeeRecord untouched, throw PAYMENT_FAILED
 
 export async function verifyPaymentService(
@@ -244,7 +360,6 @@ export async function verifyPaymentService(
     feeRecordId,
   } = input
 
-  // 1. Verify HMAC-SHA256 signature
   const keySecret = process.env.RAZORPAY_KEY_SECRET
   if (!keySecret) {
     throw new AppError(
@@ -262,7 +377,6 @@ export async function verifyPaymentService(
 
   const signatureValid = digest === razorpaySignature
 
-  // 2. Find existing PENDING Payment row created by createOrderService
   const existingPayment = await prisma.payment.findFirst({
     where: {
       feeRecordId,
@@ -270,14 +384,13 @@ export async function verifyPaymentService(
       status:         PaymentStatus.PENDING,
       razorpayOrderId,
     },
-    select: { id: true },
+    select: { id: true, amount: true },
   })
 
   if (!existingPayment) {
     throw Errors.NOT_FOUND('Payment')
   }
 
-  // 3. Signature failed — update Payment to FAILED, leave FeeRecord untouched
   if (!signatureValid) {
     await prisma.payment.update({
       where: { id: existingPayment.id },
@@ -293,7 +406,6 @@ export async function verifyPaymentService(
     throw Errors.PAYMENT_FAILED()
   }
 
-  // 4. Signature valid — complete payment in a single transaction
   const now = new Date()
 
   await prisma.$transaction(async (tx) => {
@@ -307,10 +419,21 @@ export async function verifyPaymentService(
       },
     })
 
-    await tx.feeRecord.update({
-      where: { id: feeRecordId },
-      data:  { status: FeeStatus.PAID },
+    const feeRecord = await tx.feeRecord.findUnique({
+      where:  { id: feeRecordId },
+      select: {
+        amount:   true,
+        payments: { select: { status: true, amount: true } },
+      },
     })
+
+    if (feeRecord) {
+      const { remainingBalance } = computeFeeBalance(feeRecord.amount, feeRecord.payments)
+      await tx.feeRecord.update({
+        where: { id: feeRecordId },
+        data:  { status: remainingBalance.lte(0) ? FeeStatus.PAID : FeeStatus.PARTIAL },
+      })
+    }
   })
 
   await safeLog('PAYMENT_COMPLETED', {
@@ -320,7 +443,6 @@ export async function verifyPaymentService(
     razorpayPaymentId,
   }, userId)
 
-  // 5. Return full payment record for response
   const completed = await prisma.payment.findUnique({
     where:  { id: existingPayment.id },
     select: paymentSelect,
@@ -330,7 +452,6 @@ export async function verifyPaymentService(
     throw Errors.NOT_FOUND('Payment')
   }
 
-  // 6. Generate receipt — must never roll back or surface as payment error
   try {
     await createReceiptService(existingPayment.id)
   } catch (receiptError) {
@@ -339,21 +460,21 @@ export async function verifyPaymentService(
       feeRecordId,
       error: receiptError instanceof Error ? receiptError.message : 'Unknown error',
     }, userId)
-    // Intentionally suppressed — payment is already completed
   }
 
-  return completed
+  return mapPaymentRecord(completed)
 }
 
-// ── offlinePaymentService ───────────────────────────────────────────────────────
+// -- offlinePaymentService ---------------------------------------------------------
 // Admin manually records a cash/offline payment.
-// Creates a new Payment row and sets FeeRecord=PAID in a single transaction.
-// amount must equal FeeRecord.amount exactly — no partial payments in v1.
+// Supports PARTIAL payments -- the admin may enter any amount from just above
+// zero up to the current remaining balance.
 //
 // Flow:
 //   1. Validate fee record exists and is payable
-//   2. Validate amount matches FeeRecord.amount exactly
-//   3. Transaction: create Payment(COMPLETED) + FeeRecord=PAID
+//   2. Compute remaining balance from existing COMPLETED payments
+//   3. Validate 0 < amount <= remaining balance
+//   4. Transaction: create Payment(COMPLETED) + recompute FeeRecord.status
 
 export async function offlinePaymentService(
   input:       OfflinePaymentInput,
@@ -362,14 +483,14 @@ export async function offlinePaymentService(
 
   const { feeRecordId, amount, notes } = input
 
-  // 1. Fetch fee record
   const feeRecord = await prisma.feeRecord.findUnique({
     where:  { id: feeRecordId },
     select: {
-      id:      true,
-      amount:  true,
-      status:  true,
-      dueDate: true,
+      id:       true,
+      amount:   true,
+      status:   true,
+      dueDate:  true,
+      payments: { select: { status: true, amount: true } },
     },
   })
 
@@ -377,18 +498,26 @@ export async function offlinePaymentService(
     throw Errors.NOT_FOUND('Fee record')
   }
 
-  // 2. Guard: check payability (throws on PAID or WAIVED)
   resolveFeePayability(feeRecord.status, feeRecord.dueDate)
 
-  // 3. Guard: amount must equal FeeRecord.amount exactly (no partial payments)
-  const expectedAmount = Number(feeRecord.amount.toString())
-  if (Math.abs(amount - expectedAmount) > 0.001) {
+  const { remainingBalance } = computeFeeBalance(feeRecord.amount, feeRecord.payments)
+
+  if (remainingBalance.lte(0)) {
+    throw Errors.DUPLICATE_PAYMENT()
+  }
+
+  const amountDecimal = new Prisma.Decimal(amount)
+
+  if (amountDecimal.lte(0)) {
+    throw Errors.VALIDATION_ERROR('Payment amount must be greater than zero')
+  }
+
+  if (amountDecimal.gt(remainingBalance)) {
     throw Errors.VALIDATION_ERROR(
-      `Payment amount must equal the fee amount of ₹${expectedAmount}`
+      `Payment amount cannot exceed the remaining balance of ₹${remainingBalance.toString()}`
     )
   }
 
-  // 4. Transaction: create Payment(COMPLETED) + update FeeRecord=PAID
   const now = new Date()
   let paymentId: number
 
@@ -398,7 +527,7 @@ export async function offlinePaymentService(
         feeRecordId,
         method: PaymentMethod.OFFLINE,
         status: PaymentStatus.COMPLETED,
-        amount: new Prisma.Decimal(amount),
+        amount: amountDecimal,
         paidAt: now,
         notes:  notes ?? null,
       },
@@ -407,9 +536,11 @@ export async function offlinePaymentService(
 
     paymentId = payment.id
 
+    const newRemaining = remainingBalance.sub(amountDecimal)
+
     await tx.feeRecord.update({
       where: { id: feeRecordId },
-      data:  { status: FeeStatus.PAID },
+      data:  { status: newRemaining.lte(0) ? FeeStatus.PAID : FeeStatus.PARTIAL },
     })
   })
 
@@ -419,7 +550,6 @@ export async function offlinePaymentService(
     amount,
   }, adminUserId)
 
-  // 5. Return full payment record for response
   const completed = await prisma.payment.findUnique({
     where:  { id: paymentId! },
     select: paymentSelect,
@@ -429,7 +559,6 @@ export async function offlinePaymentService(
     throw Errors.NOT_FOUND('Payment')
   }
 
-  // 6. Generate receipt — must never roll back or surface as payment error
   try {
     await createReceiptService(paymentId!)
   } catch (receiptError) {
@@ -438,16 +567,15 @@ export async function offlinePaymentService(
       feeRecordId,
       error: receiptError instanceof Error ? receiptError.message : 'Unknown error',
     }, adminUserId)
-    // Intentionally suppressed — payment is already completed
   }
 
-  return completed
+  return mapPaymentRecord(completed)
 }
 
-// ── listPaymentsService ─────────────────────────────────────────────────────────
+// -- listPaymentsService ---------------------------------------------------------
 // Returns paginated payment records for admin view.
 // Supports filtering by feeRecordId, studentId, method, and status.
-// studentId filter joins through feeRecord → student.
+// studentId filter joins through feeRecord -> studentBatch -> student.
 
 export async function listPaymentsService(
   input: ListPaymentsInput
@@ -463,7 +591,7 @@ export async function listPaymentsService(
   }
 
   if (studentId !== undefined) {
-    where.feeRecord = { studentId }
+    where.feeRecord = { studentBatch: { studentId } }
   }
 
   if (method !== undefined) {
@@ -474,7 +602,7 @@ export async function listPaymentsService(
     where.status = status
   }
 
-  const [payments, total] = await prisma.$transaction([
+  const [rawPayments, total] = await prisma.$transaction([
     prisma.payment.findMany({
       where,
       select: paymentSelect,
@@ -486,7 +614,7 @@ export async function listPaymentsService(
   ])
 
   return {
-    payments,
+    payments: rawPayments.map(mapPaymentRecord),
     pagination: {
       page,
       limit,
@@ -496,10 +624,11 @@ export async function listPaymentsService(
   }
 }
 
-// ── paymentSelect ───────────────────────────────────────────────────────────────
+// -- paymentSelect ---------------------------------------------------------------
 // Shared Prisma select shape used by verifyPaymentService, offlinePaymentService,
-// and listPaymentsService to ensure consistent response structure.
-// razorpaySignature excluded — internal verification field, not exposed in API.
+// and listPaymentsService. razorpaySignature excluded -- internal verification
+// field, not exposed in API. feeRecord.payments is fetched here ONLY so
+// mapPaymentRecord can compute totalPaid/remainingBalance.
 
 const paymentSelect = {
   id:                true,
@@ -520,22 +649,40 @@ const paymentSelect = {
       year:   true,
       amount: true,
       status: true,
-      student: {
+      studentBatch: {
         select: {
-          id:       true,
-          fullName: true,
-          user: {
+          id: true,
+          student: {
             select: {
-              username: true,
+              id:       true,
+              fullName: true,
+              user: {
+                select: { username: true },
+              },
+            },
+          },
+          batch: {
+            select: {
+              id:   true,
+              name: true,
+              sport: {
+                select: { id: true, name: true },
+              },
+              coach: {
+                select: { id: true, fullName: true },
+              },
             },
           },
         },
+      },
+      payments: {
+        select: { status: true, amount: true },
       },
     },
   },
 } satisfies Prisma.PaymentSelect
 
-// ── safeLog ─────────────────────────────────────────────────────────────────────
+// -- safeLog -----------------------------------------------------------------
 // Logging failures must never break any payment operation.
 
 async function safeLog(

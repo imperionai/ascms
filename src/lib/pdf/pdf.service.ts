@@ -1,16 +1,15 @@
-// src/lib/pdf/pdf.service.ts
+﻿// src/lib/pdf/pdf.service.ts
 // Generates a PDF buffer for a receipt using @react-pdf/renderer.
 // Node.js runtime only — must NOT run in Edge Runtime.
-// Fetches all required data (including batch + sport) via its own Prisma query.
-// Does not reuse receiptDetailSelect — the PDF needs additional joins.
+// Fetches all required data (including batch + sport + coach) via its own
+// Prisma query. Does not reuse receiptDetailSelect — the PDF needs
+// additional joins.
 //
-// TEMPORARY (Phase 8): FeeRecord has no batchId yet, so a receipt for a
-// student with more than one active StudentBatch can't know which sport a
-// specific payment was actually for. Rather than guess (or concatenate all
-// sport names, which could mislead a parent into thinking a payment
-// covered a sport it didn't), a neutral "Multiple Sports" placeholder is
-// shown instead. Remove once per-batch billing ships and the receipt can
-// resolve the payment's actual batch directly via FeeRecord.batchId.
+// Phase 8.1 (StudentBatch billing redesign): FeeRecord now belongs to
+// StudentBatch directly, so the receipt's sport/batch/coach are resolved
+// via a single, unambiguous relation chain — no "Multiple Sports"
+// placeholder, no isMultiBatch branch, no guessing. That workaround is
+// gone entirely, per the permanent architecture decision.
 
 import { renderToBuffer } from '@react-pdf/renderer'
 import { Prisma }         from '@prisma/client'
@@ -19,8 +18,9 @@ import { Errors }         from '@/lib/errors'
 import { ReceiptPdf, ReceiptPdfData } from '@/lib/pdf/receipt-pdf'
 
 // ── pdfDataSelect ────────────────────────────────────────────────────────────────
-// Extended select for PDF generation — includes Batch and Sport which are not
-// in receiptDetailSelect. This select is internal to pdf.service.ts only.
+// Extended select for PDF generation — includes Batch, Sport, and Coach,
+// which are not in receiptDetailSelect. This select is internal to
+// pdf.service.ts only.
 
 const pdfDataSelect = {
   receiptNumber: true,
@@ -33,25 +33,24 @@ const pdfDataSelect = {
         select: {
           month: true,
           year:  true,
-          student: {
+          studentBatch: {
             select: {
-              fullName: true,
-              phone:    true,
-              studentBatches: {
-                where:  { isActive: true },
+              student: {
                 select: {
-                  batch: {
-                    select: {
-                      name:  true,
-                      sport: {
-                        select: { name: true },
-                      },
-                    },
+                  fullName: true,
+                  phone:    true,
+                },
+              },
+              batch: {
+                select: {
+                  name: true,
+                  sport: {
+                    select: { name: true },
+                  },
+                  coach: {
+                    select: { fullName: true },
                   },
                 },
-                // TEMPORARY: take: 1 removed — need to know if the student
-                // has more than one active batch, to show the placeholder
-                // below rather than an arbitrarily-chosen single sport.
               },
             },
           },
@@ -73,8 +72,8 @@ function formatDate(date: Date | null): string {
 }
 
 // ── generateReceiptPdf ───────────────────────────────────────────────────────────
-// Fetches receipt data (with Batch + Sport joins), builds ReceiptPdfData,
-// renders the PDF component to a Buffer, and returns it.
+// Fetches receipt data (with Batch + Sport + Coach joins), builds
+// ReceiptPdfData, renders the PDF component to a Buffer, and returns it.
 // Throws if receipt not found.
 
 export async function generateReceiptPdf(receiptId: number): Promise<Buffer> {
@@ -89,29 +88,20 @@ export async function generateReceiptPdf(receiptId: number): Promise<Buffer> {
     throw Errors.NOT_FOUND('Receipt')
   }
 
-  const { payment }   = receipt
-  const { feeRecord } = payment
-  const { student }   = feeRecord
+  const { payment }     = receipt
+  const { feeRecord }   = payment
+  const { studentBatch } = feeRecord
+  const { student, batch } = studentBatch
 
-  // TEMPORARY: see file header. Show a neutral placeholder for students
-  // with more than one active batch rather than guessing or concatenating.
-  const activeBatches = student.studentBatches.map((sb) => sb.batch)
-  const isMultiBatch  = activeBatches.length > 1
-
-  const batchName = isMultiBatch
-    ? 'Multiple Sports'
-    : (activeBatches[0]?.name ?? 'N/A')
-  const sportName = isMultiBatch
-    ? 'Multiple Sports'
-    : (activeBatches[0]?.sport.name ?? 'N/A')
-
-  // 2. Build ReceiptPdfData
+  // 2. Build ReceiptPdfData — sport/batch/coach resolved directly, no
+  //    ambiguity, no placeholder.
   const data: ReceiptPdfData = {
     receiptNumber: receipt.receiptNumber,
     studentName:   student.fullName,
     studentPhone:  student.phone,
-    batchName,
-    sportName,
+    batchName:     batch.name,
+    sportName:     batch.sport.name,
+    coachName:     batch.coach.fullName,
     feeMonth:      feeRecord.month,
     feeYear:       feeRecord.year,
     amountPaid:    payment.amount.toString(),
