@@ -1,24 +1,27 @@
 // src/components/admin/payments/RecordOfflinePaymentAction.tsx
 //
 // Self-contained trigger + form dialog + mutation for recording a manual
-// offline payment. Architecture mirrors GenerateFeesAction exactly:
-// controlled form state, a validate() function, field-level + form-level
-// errors, isSubmitting via mutation.isPending, DialogTrigger styled
-// directly with buttonVariants(), DialogClose using the render prop.
+// offline payment. Architecture mirrors GenerateFeesAction: controlled
+// form state, a validate() function, field-level + form-level errors,
+// isSubmitting via mutation.isPending, DialogTrigger styled directly with
+// buttonVariants(), DialogClose using the render prop.
 //
 // Page-level action only — no row action exists for this (see
 // PaymentsTable's file comment). No Razorpay, no online payment UI —
 // offlinePaymentService is the only mutation this wires to.
 //
-// Two dependent Selects: student (via useStudents, same pattern as
-// PaymentsFilters/FeesFilters) → fee record (via useFees, scoped to that
-// student and filtered to PENDING/OVERDUE only — PAID/WAIVED records are
-// rejected server-side per offlinePaymentService's guards, so they're
-// never offered as options). Amount is NOT a free-text field: it's
-// derived from the selected fee record and displayed read-only, since
-// offlinePaymentSchema requires amount to match the fee record's amount
-// exactly — removing the chance of a client-side amount typo causing a
-// predictable 400.
+// Phase 8.1 (partial payments): Amount is now an EDITABLE field, not a
+// read-only field forced to the fee's exact amount. It defaults to the
+// selected fee's current remaining balance and can be lowered for a
+// partial collection — validated client-side to be > 0 and <= remaining
+// balance. A live preview shows what will remain after this payment.
+// PARTIAL fees are now included as payable options (they still have a
+// balance owed), alongside PENDING/OVERDUE.
+//
+// Two dependent Selects: student (via useStudents) → fee record (via
+// useFees, scoped to that student and filtered to PENDING/OVERDUE/
+// PARTIAL only — PAID/WAIVED records are rejected server-side per
+// offlinePaymentService's guards, so they're never offered as options).
 
 'use client';
 
@@ -60,11 +63,14 @@ const MAX_NOTES_LENGTH = 500;
 
 // Mirrors offlinePaymentService's guards — PAID (409) and WAIVED (400)
 // records are rejected server-side, so they're never offered here.
-const PAYABLE_STATUSES: ReadonlySet<FeeStatus> = new Set(['PENDING', 'OVERDUE']);
+// PARTIAL is payable — a partially-paid fee still has a remaining
+// balance to collect.
+const PAYABLE_STATUSES: ReadonlySet<FeeStatus> = new Set(['PENDING', 'OVERDUE', 'PARTIAL']);
 
 interface FieldErrors {
   studentId?: string;
   feeRecordId?: string;
+  amount?: string;
   notes?: string;
 }
 
@@ -72,6 +78,7 @@ export function RecordOfflinePaymentAction() {
   const [open, setOpen] = useState(false);
   const [studentId, setStudentId] = useState<number | undefined>(undefined);
   const [feeRecordId, setFeeRecordId] = useState<number | undefined>(undefined);
+  const [amount, setAmount] = useState('');
   const [notes, setNotes] = useState('');
   const [errors, setErrors] = useState<FieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
@@ -84,9 +91,6 @@ export function RecordOfflinePaymentAction() {
   });
   const studentOptions = studentsData?.students ?? [];
 
-  // See file header note: useFees has no `enabled` flag, so this fires
-  // even before a student is picked (studentId undefined fetches an
-  // unfiltered page). The result is simply unused until studentId is set.
   const { data: feesData, isPending: isLoadingFees } = useFees({
     page: 1,
     limit: FEE_OPTIONS_LIMIT,
@@ -101,11 +105,25 @@ export function RecordOfflinePaymentAction() {
     setFeeRecordId(undefined);
   }, [studentId]);
 
+  // Default the amount to the fee's current remaining balance whenever a
+  // new fee record is selected — the admin can still edit it down for a
+  // partial collection.
+  useEffect(() => {
+    if (selectedFee) {
+      setAmount(selectedFee.remainingBalance);
+    } else {
+      setAmount('');
+    }
+    if (errors.amount) setErrors((prev) => ({ ...prev, amount: undefined }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [feeRecordId]);
+
   function handleOpenChange(next: boolean) {
     setOpen(next);
     if (next) {
       setStudentId(undefined);
       setFeeRecordId(undefined);
+      setAmount('');
       setNotes('');
       setErrors({});
       setFormError(null);
@@ -121,6 +139,21 @@ export function RecordOfflinePaymentAction() {
     if (!feeRecordId) {
       fieldErrors.feeRecordId = 'Select a fee record.';
     }
+
+    if (selectedFee) {
+      const trimmed = amount.trim();
+      const parsed = Number(trimmed);
+      const remaining = Number(selectedFee.remainingBalance);
+
+      if (!trimmed) {
+        fieldErrors.amount = 'Enter an amount.';
+      } else if (Number.isNaN(parsed) || parsed <= 0) {
+        fieldErrors.amount = 'Amount must be greater than zero.';
+      } else if (parsed > remaining) {
+        fieldErrors.amount = `Amount cannot exceed the remaining balance of ₹${selectedFee.remainingBalance}.`;
+      }
+    }
+
     if (notes.length > MAX_NOTES_LENGTH) {
       fieldErrors.notes = `Notes must be ${MAX_NOTES_LENGTH} characters or fewer`;
     }
@@ -142,13 +175,18 @@ export function RecordOfflinePaymentAction() {
     // an id present in feeOptions.
     const input: OfflinePaymentInput = {
       feeRecordId: feeRecordId!,
-      amount: Number(selectedFee!.amount),
+      amount: Number(amount.trim()),
       notes: notes.trim() ? notes.trim() : undefined,
     };
 
     mutation.mutate(input, {
-      onSuccess: () => {
-        toast.success('Offline payment recorded.');
+      onSuccess: (result) => {
+        const remaining = Number(result.feeRecord.remainingBalance);
+        toast.success(
+          remaining > 0
+            ? `Payment recorded. ₹${result.feeRecord.remainingBalance} still due.`
+            : 'Payment recorded in full.',
+        );
         setOpen(false);
       },
       onError: (err) => {
@@ -156,6 +194,11 @@ export function RecordOfflinePaymentAction() {
       },
     });
   }
+
+  const remainingPreview =
+    selectedFee && amount.trim() && !Number.isNaN(Number(amount.trim()))
+      ? Math.max(0, Number(selectedFee.remainingBalance) - Number(amount.trim()))
+      : null;
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -166,8 +209,8 @@ export function RecordOfflinePaymentAction() {
         <DialogHeader>
           <DialogTitle>Record Offline Payment</DialogTitle>
           <DialogDescription>
-            Marks a fee record as paid outside the online payment flow. The amount is set to the
-            fee record&apos;s exact amount and cannot be edited.
+            Records a cash, UPI, or bank transfer payment. Enter any amount up to the
+            remaining balance — partial payments are supported and can be completed later.
           </DialogDescription>
         </DialogHeader>
 
@@ -242,11 +285,12 @@ export function RecordOfflinePaymentAction() {
               <SelectContent>
                 {feeOptions.map((fee) => (
                   <SelectItem key={fee.id} value={String(fee.id)}>
+                    {fee.studentBatch.batch.sport.name} — {fee.studentBatch.batch.name} —{' '}
                     {new Date(fee.year, fee.month - 1, 1).toLocaleString('en-IN', {
                       month: 'long',
                       year: 'numeric',
                     })}{' '}
-                    — ₹{fee.amount}
+                    — ₹{fee.remainingBalance} due
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -262,12 +306,33 @@ export function RecordOfflinePaymentAction() {
             <Label htmlFor="offline-payment-amount">Amount</Label>
             <Input
               id="offline-payment-amount"
+              name="amount"
               type="text"
-              value={selectedFee ? `₹${selectedFee.amount}` : ''}
-              placeholder="Select a fee record"
-              disabled
-              readOnly
+              inputMode="decimal"
+              value={amount}
+              onChange={(e) => {
+                setAmount(e.target.value);
+                if (errors.amount) setErrors((prev) => ({ ...prev, amount: undefined }));
+                if (formError) setFormError(null);
+              }}
+              placeholder={selectedFee ? undefined : 'Select a fee record first'}
+              disabled={!selectedFee || mutation.isPending}
+              aria-invalid={!!errors.amount}
+              aria-describedby={errors.amount ? 'offline-payment-amount-error' : undefined}
             />
+            {selectedFee && (
+              <p className="text-xs text-muted-foreground">
+                Remaining balance: ₹{selectedFee.remainingBalance}
+                {remainingPreview !== null && (
+                  <> — ₹{remainingPreview.toFixed(2)} will remain after this payment</>
+                )}
+              </p>
+            )}
+            {errors.amount && (
+              <p id="offline-payment-amount-error" role="alert" className="text-xs text-destructive">
+                {errors.amount}
+              </p>
+            )}
           </div>
 
           <div className="space-y-1.5">

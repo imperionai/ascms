@@ -2,6 +2,9 @@
 //
 // Table shell for the receipts list. Handles loading (skeleton rows) and
 // empty states internally — same pattern as FeesTable/PaymentsTable.
+//
+// Phase 8.1: added Sport / Batch, Coach, and Remaining Balance columns
+// (9 columns total, was 6) per the locked architecture's display spec.
 
 import {
   Table,
@@ -22,7 +25,7 @@ interface ReceiptsTableProps {
   isFiltered: boolean;
 }
 
-const COLUMN_COUNT = 6;
+const COLUMN_COUNT = 9;
 const SKELETON_ROW_COUNT = 8;
 
 export function ReceiptsTable({ receipts, isLoading, isFiltered }: ReceiptsTableProps) {
@@ -31,9 +34,12 @@ export function ReceiptsTable({ receipts, isLoading, isFiltered }: ReceiptsTable
       <TableHeader>
         <TableRow>
           <TableHead>Student</TableHead>
+          <TableHead>Sport / Batch</TableHead>
+          <TableHead>Coach</TableHead>
           <TableHead>Receipt No.</TableHead>
           <TableHead>Period</TableHead>
           <TableHead>Amount</TableHead>
+          <TableHead>Remaining Balance</TableHead>
           <TableHead>WhatsApp</TableHead>
           <TableHead className="sr-only">Actions</TableHead>
         </TableRow>

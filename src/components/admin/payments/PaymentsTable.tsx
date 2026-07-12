@@ -3,11 +3,10 @@
 // Table shell for the payments list. Handles loading (skeleton rows) and
 // empty states internally — same pattern as FeesTable.
 //
-// No Actions column, unlike FeesTable. No per-row action exists for
-// Payment — payment.service.ts exposes no update/delete/cancel route for
-// an individual payment record (only list + create, confirmed from
-// source). RecordOfflinePaymentAction (Batch 5) is a page-level trigger
-// button, not a row action, so there's nothing to reserve a column for.
+// Phase 8.1: added Sport / Batch and Remaining Balance columns (8 columns
+// total, was 6) per the locked architecture's display spec — "Every
+// payment should clearly display: Student, Sport, Batch, Month, Amount
+// Paid, Remaining Balance, Status, Receipt."
 
 import {
   Table,
@@ -28,7 +27,7 @@ interface PaymentsTableProps {
   isFiltered: boolean;
 }
 
-const COLUMN_COUNT = 6;
+const COLUMN_COUNT = 8;
 const SKELETON_ROW_COUNT = 8;
 
 export function PaymentsTable({ payments, isLoading, isFiltered }: PaymentsTableProps) {
@@ -37,10 +36,12 @@ export function PaymentsTable({ payments, isLoading, isFiltered }: PaymentsTable
       <TableHeader>
         <TableRow>
           <TableHead>Student</TableHead>
+          <TableHead>Sport / Batch</TableHead>
           <TableHead>Period</TableHead>
           <TableHead>Method</TableHead>
           <TableHead>Status</TableHead>
           <TableHead>Amount</TableHead>
+          <TableHead>Remaining Balance</TableHead>
           <TableHead>Paid Date</TableHead>
         </TableRow>
       </TableHeader>

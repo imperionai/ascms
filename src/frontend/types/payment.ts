@@ -7,27 +7,22 @@
 //   GET  /api/admin/payments          (src/app/api/admin/payments/route.ts)
 //   POST /api/admin/payments/offline  (src/app/api/admin/payments/offline/route.ts)
 //
-// Deliberately scoped to ONLY these two routes, per confirmed scope:
-// the legacy /api/payments/* stubs are unimplemented 501s (verified from
-// source), and createOrderService/verifyPaymentService's routes
-// (POST /api/student/payments/create-order, POST /api/student/payments/
-// verify) are Phase 6.2 (Student Portal) — out of scope here. No types
-// for CreateOrderResult/VerifyPaymentInput are included in this file.
+// amount/totalPaid/remainingBalance are strings — the route handlers
+// serialize Prisma.Decimal via .toString(), same convention as fee.ts.
 //
-// amount is a string — the route handlers serialize Prisma.Decimal via
-// .toString(), same convention as fee.ts.
+// Phase 8.1 (StudentBatch billing + partial payments): feeRecord.student
+// is replaced by feeRecord.studentBatch (student + batch/sport/coach).
+// feeRecord gains totalPaid/remainingBalance, computed dynamically by the
+// backend, never stored. FeeStatus gains PARTIAL. offlinePaymentSchema no
+// longer requires amount to match the fee exactly — partial payments are
+// supported for OFFLINE payments only; Razorpay (ONLINE) always collects
+// the full remaining balance automatically, with no user-entered amount.
 
 export type PaymentMethod = 'ONLINE' | 'OFFLINE';
 export type PaymentStatus = 'PENDING' | 'COMPLETED' | 'FAILED' | 'REFUNDED';
+export type PaymentFeeRecordStatus = 'PENDING' | 'PARTIAL' | 'PAID' | 'OVERDUE' | 'WAIVED';
 
-/**
- * Nested student shape inside feeRecord — verified identical to
- * fee.service.ts's FeeListItemStudent (both select exactly
- * { id, fullName, user: { username } }), but kept as its own named type
- * here since it belongs to a different parent object in this module's
- * response shape, not because the fields differ.
- */
-export interface PaymentFeeRecordStudent {
+export interface PaymentStudent {
   id: number;
   fullName: string;
   user: {
@@ -35,21 +30,28 @@ export interface PaymentFeeRecordStudent {
   };
 }
 
-/**
- * feeRecord.status here is the RAW FeeRecord.status column value,
- * selected directly by paymentSelect with no transformation — unlike
- * fee.service.ts's listFeesService/waiveFeeService, which pass status
- * through resolveFeeStatus() before returning it. payment.service.ts
- * never imports or calls resolveFeeStatus() — OVERDUE is computed
- * lazily elsewhere, not here. Practically, this means 'OVERDUE' will not
- * appear as a value in this field even though it's a valid member of the
- * FeeStatus enum — a payment's feeRecord will only ever show 'PENDING',
- * 'PAID', or 'WAIVED' here. Kept as the full 4-value union below anyway,
- * since that's what the Prisma column type actually is — narrowing it
- * would be asserting business behavior this file isn't the source of
- * truth for.
- */
-export type PaymentFeeRecordStatus = 'PENDING' | 'PAID' | 'OVERDUE' | 'WAIVED';
+export interface PaymentSport {
+  id: number;
+  name: string;
+}
+
+export interface PaymentCoach {
+  id: number;
+  fullName: string;
+}
+
+export interface PaymentBatch {
+  id: number;
+  name: string;
+  sport: PaymentSport;
+  coach: PaymentCoach;
+}
+
+export interface PaymentStudentBatch {
+  id: number;
+  student: PaymentStudent;
+  batch: PaymentBatch;
+}
 
 export interface PaymentFeeRecord {
   id: number;
@@ -57,14 +59,14 @@ export interface PaymentFeeRecord {
   year: number;
   amount: string;
   status: PaymentFeeRecordStatus;
-  student: PaymentFeeRecordStudent;
+  totalPaid: string;
+  remainingBalance: string;
+  studentBatch: PaymentStudentBatch;
 }
 
 // -- List response / Offline payment result ------------------------------
 // Both GET /api/admin/payments (per-item) and POST /api/admin/payments/
-// offline (single result) serialize this exact same shape — both route
-// handlers spread payment.service.ts's paymentSelect fields identically,
-// field for field, with no differences between the two.
+// offline (single result) serialize this exact same shape.
 
 export interface PaymentListItem {
   id: number;
@@ -93,11 +95,6 @@ export interface PaymentsListResult {
   pagination: PaymentsPagination;
 }
 
-/**
- * POST /api/admin/payments/offline returns the exact same shape as one
- * PaymentListItem — confirmed by comparing both route handlers' response
- * objects field by field, not assumed.
- */
 export type OfflinePaymentResult = PaymentListItem;
 
 // -- List params ----------------------------------------------------------
@@ -114,6 +111,9 @@ export interface ListPaymentsParams {
 
 // -- Offline payment input -------------------------------------------------
 // Mirrors offlinePaymentSchema in src/lib/validators/payment.ts exactly.
+// amount is now a partial-payment-capable value: any positive number up
+// to the fee's current remaining balance. The exact-match restriction is
+// gone entirely — see offlinePaymentService.
 
 export interface OfflinePaymentInput {
   feeRecordId: number;

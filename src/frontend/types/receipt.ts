@@ -1,34 +1,25 @@
 // src/frontend/types/receipt.ts
 //
 // Mirrors the JSON shape returned by GET /api/admin/receipts exactly, as
-// confirmed against src/lib/receipt/receipt.service.ts's `receiptSummarySelect`
-// Prisma select clause (shared by listReceiptsService and
-// getStudentReceiptsService) and the route handler's serialization:
-//   GET /api/admin/receipts (src/app/api/admin/receipts/route.ts)
+// confirmed against src/lib/receipt/receipt.service.ts's
+// `receiptSummarySelect` Prisma select clause and the route handler's
+// serialization: GET /api/admin/receipts.
 //
-// receiptDetailSelect (used by getReceiptService, i.e. GET /api/admin/
-// receipts/[id]) is a materially wider shape — extra payment fields
-// (status, razorpayOrderId, razorpayPaymentId, notes), extra student
-// fields (phone, guardianName), and feeRecord.amount. Deliberately not
-// modeled here: 5.7C has no detail page, and nothing in this phase
-// reuses that shape.
+// amount/remainingBalance are strings — the route handler serializes
+// Prisma.Decimal via .toString(), same convention as fee.ts/payment.ts.
 //
-// No Phase 7.1 integration types (PDF generation triggers, WhatsApp
-// send triggers, branding) — pdfUrl/whatsappSent below are plain data
-// fields already present in the verified response, not integration
-// contracts; the actions that operate on them are out of scope here.
-//
-// amount is a string — the route handler serializes Prisma.Decimal via
-// .toString(), same convention as fee.ts/payment.ts.
+// Phase 8.1 (StudentBatch billing + partial payments): payment.feeRecord.
+// student is replaced by payment.feeRecord.studentBatch (student +
+// batch/sport/coach). Every receipt now also carries remainingBalance —
+// the balance AS OF that specific payment (not the fee's current
+// balance), since later payments must not retroactively change what an
+// earlier receipt reports. feeRecord gains status so the UI can show
+// PARTIAL vs PAID per receipt.
 
 export type PaymentMethod = 'ONLINE' | 'OFFLINE';
+export type ReceiptFeeRecordStatus = 'PENDING' | 'PARTIAL' | 'PAID' | 'OVERDUE' | 'WAIVED';
 
-/**
- * Nested student shape — verified identical to FeeListItemStudent and
- * PaymentFeeRecordStudent (all three select exactly
- * { id, fullName, user: { username } }).
- */
-export interface ReceiptFeeRecordStudent {
+export interface ReceiptStudent {
   id: number;
   fullName: string;
   user: {
@@ -36,22 +27,37 @@ export interface ReceiptFeeRecordStudent {
   };
 }
 
-/**
- * receiptSummarySelect's nested feeRecord select is narrower than
- * PaymentFeeRecord — no amount, no status. Only these three fields plus
- * student.
- */
+export interface ReceiptSport {
+  id: number;
+  name: string;
+}
+
+export interface ReceiptCoach {
+  id: number;
+  fullName: string;
+}
+
+export interface ReceiptBatch {
+  id: number;
+  name: string;
+  sport: ReceiptSport;
+  coach: ReceiptCoach;
+}
+
+export interface ReceiptStudentBatch {
+  id: number;
+  student: ReceiptStudent;
+  batch: ReceiptBatch;
+}
+
 export interface ReceiptFeeRecord {
   id: number;
   month: number;
   year: number;
-  student: ReceiptFeeRecordStudent;
+  status: ReceiptFeeRecordStatus;
+  studentBatch: ReceiptStudentBatch;
 }
 
-/**
- * receiptSummarySelect's nested payment select is also narrower than
- * PaymentListItem — no status field.
- */
 export interface ReceiptPayment {
   id: number;
   method: PaymentMethod;
@@ -70,6 +76,7 @@ export interface ReceiptListItem {
   pdfUrl: string | null;
   whatsappSent: boolean;
   createdAt: string; // ISO date string
+  remainingBalance: string;
   payment: ReceiptPayment;
 }
 
@@ -95,6 +102,7 @@ export interface ListReceiptsParams {
   year?: number;
   month?: number;
 }
+
 // -- WhatsApp resend response ----------------------------------------------
 // Mirrors the successResponse payload from
 // POST /api/admin/receipts/[id]/whatsapp exactly.

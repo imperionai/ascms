@@ -1,18 +1,19 @@
 ﻿// src/components/admin/receipts/ReceiptTableRow.tsx
 //
 // One row in the receipts table. Presentational, props-driven — no data
-// fetching, no mutation.
+// fetching, no mutation (except the WhatsApp resend action, which is
+// already self-contained via useResendReceiptWhatsApp).
 //
 // Includes three placeholder action buttons (Download PDF, Manual Share,
-// WhatsApp Share) per confirmed 5.7C scope. All three are fully inert:
-// disabled, no onClick, no dialog, no hook behind them. The integrations
-// themselves (PDF download, share flows) are Phase 7.1 — nothing here
-// should be wired to pdfUrl or any other conditional logic that would
-// imply partial functionality.
+// WhatsApp Share) — all gated on receipt.pdfUrl being present.
 //
-// WhatsApp delivery status (whatsappSent) is a plain boolean, not a
-// multi-state enum like FeeStatus/PaymentStatus, so it's rendered inline
-// here rather than via a dedicated *StatusBadge component.
+// Phase 8.1: reshaped to receipt.payment.feeRecord.studentBatch (student
+// + batch/sport/coach), replacing the old flat
+// receipt.payment.feeRecord.student. Adds Sport / Batch, Coach, and
+// Remaining Balance columns per the locked architecture's display spec —
+// "Every receipt represents payment for one StudentBatch... Display:
+// Student, Sport, Batch, Coach, Month, Amount Paid, Remaining Balance
+// (if PARTIAL)."
 
 import { format } from 'date-fns';
 import { Download, Share2, MessageCircle } from 'lucide-react';
@@ -29,7 +30,6 @@ interface ReceiptTableRowProps {
   receipt: ReceiptListItem;
 }
 
-
 export function ReceiptTableRow({ receipt }: ReceiptTableRowProps) {
   const resendWhatsApp = useResendReceiptWhatsApp();
 
@@ -45,6 +45,9 @@ export function ReceiptTableRow({ receipt }: ReceiptTableRowProps) {
       },
     });
   }
+
+  const { student, batch } = receipt.payment.feeRecord.studentBatch;
+  const isPartial = receipt.payment.feeRecord.status === 'PARTIAL';
   const period = format(
     new Date(receipt.payment.feeRecord.year, receipt.payment.feeRecord.month - 1, 1),
     'MMMM yyyy',
@@ -55,16 +58,26 @@ export function ReceiptTableRow({ receipt }: ReceiptTableRowProps) {
       <TableCell>
         <div className="min-w-0">
           <p className="truncate text-sm font-medium text-foreground">
-            {receipt.payment.feeRecord.student.fullName}
+            {student.fullName}
           </p>
           <p className="truncate text-xs text-muted-foreground">
-            @{receipt.payment.feeRecord.student.user.username}
+            @{student.user.username}
           </p>
         </div>
       </TableCell>
+      <TableCell>
+        <div className="min-w-0">
+          <p className="truncate text-sm text-foreground">{batch.sport.name}</p>
+          <p className="truncate text-xs text-muted-foreground">{batch.name}</p>
+        </div>
+      </TableCell>
+      <TableCell className="text-sm text-foreground">{batch.coach.fullName}</TableCell>
       <TableCell className="text-sm text-foreground">{receipt.receiptNumber}</TableCell>
       <TableCell className="text-sm text-foreground">{period}</TableCell>
       <TableCell className="text-sm text-foreground">₹{receipt.payment.amount}</TableCell>
+      <TableCell className="text-sm text-muted-foreground">
+        {isPartial ? `₹${receipt.remainingBalance}` : '—'}
+      </TableCell>
       <TableCell>
         <Badge variant={receipt.whatsappSent ? 'default' : 'secondary'}>
           {receipt.whatsappSent ? 'Sent' : 'Not sent'}

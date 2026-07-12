@@ -1,9 +1,12 @@
 // src/components/admin/payments/PaymentTableRow.tsx
 //
 // One row in the payments table. Fully presentational, props-driven —
-// no data fetching, no mutation, no actions. Unlike FeeTableRow, there
-// is no Actions cell here at all (see PaymentsTable's file comment for
-// why no per-row action exists for Payment).
+// no data fetching, no mutation, no actions.
+//
+// Phase 8.1: reshaped to payment.feeRecord.studentBatch (student +
+// batch/sport/coach), replacing the old flat payment.feeRecord.student.
+// Adds Sport / Batch and Remaining Balance columns per the locked
+// architecture's display spec.
 
 import { format, parseISO } from 'date-fns';
 import { TableRow, TableCell } from '@/components/ui/table';
@@ -24,17 +27,25 @@ export function PaymentTableRow({ payment }: PaymentTableRowProps) {
     new Date(payment.feeRecord.year, payment.feeRecord.month - 1, 1),
     'MMMM yyyy',
   );
+  const { student, batch } = payment.feeRecord.studentBatch;
+  const isPartial = payment.feeRecord.status === 'PARTIAL';
 
   return (
     <TableRow>
       <TableCell>
         <div className="min-w-0">
           <p className="truncate text-sm font-medium text-foreground">
-            {payment.feeRecord.student.fullName}
+            {student.fullName}
           </p>
           <p className="truncate text-xs text-muted-foreground">
-            @{payment.feeRecord.student.user.username}
+            @{student.user.username}
           </p>
+        </div>
+      </TableCell>
+      <TableCell>
+        <div className="min-w-0">
+          <p className="truncate text-sm text-foreground">{batch.sport.name}</p>
+          <p className="truncate text-xs text-muted-foreground">{batch.name}</p>
         </div>
       </TableCell>
       <TableCell className="text-sm text-foreground">{period}</TableCell>
@@ -45,6 +56,9 @@ export function PaymentTableRow({ payment }: PaymentTableRowProps) {
         <PaymentStatusBadge status={payment.status} />
       </TableCell>
       <TableCell className="text-sm text-foreground">₹{payment.amount}</TableCell>
+      <TableCell className="text-sm text-muted-foreground">
+        {isPartial ? `₹${payment.feeRecord.remainingBalance}` : '—'}
+      </TableCell>
       <TableCell className="text-sm text-muted-foreground">
         {payment.paidAt ? format(parseISO(payment.paidAt), 'MMM d, yyyy') : '—'}
       </TableCell>

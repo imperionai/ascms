@@ -7,23 +7,49 @@
 //   POST  /api/admin/fees/generate   (src/app/api/admin/fees/generate/route.ts)
 //   PATCH /api/admin/fees/[id]/waive (src/app/api/admin/fees/[id]/waive/route.ts)
 //
-// amount is a string — the route handlers serialize Prisma.Decimal via
-// .toString(), same convention as batch.ts's monthlyFee and coach.ts's
-// batch entries.
+// amount/totalPaid/remainingBalance are strings — the route handlers
+// serialize Prisma.Decimal via .toString(), same convention as batch.ts's
+// monthlyFee and coach.ts's batch entries.
 //
-// FeeListItemStudent is verified against fee.service.ts's `select` block
-// in both listFeesService and waiveFeeService — both select exactly
-// { id, fullName, user: { username } } and nothing else. No other nested
-// fields exist on this object in either response.
+// Phase 8.1 (StudentBatch billing redesign): FeeRecord belongs to
+// StudentBatch now, not Student directly — the old flat `student` field
+// is replaced by a nested `studentBatch` carrying both student and
+// batch/sport/coach. totalPaid/remainingBalance are computed dynamically
+// by the backend from Payment records, never stored — they arrive as
+// plain string fields on every fee response, same serialization
+// convention as amount. FeeStatus gains PARTIAL.
 
-export type FeeStatus = 'PENDING' | 'PAID' | 'OVERDUE' | 'WAIVED';
+export type FeeStatus = 'PENDING' | 'PARTIAL' | 'PAID' | 'OVERDUE' | 'WAIVED';
 
-export interface FeeListItemStudent {
+export interface FeeStudent {
   id: number;
   fullName: string;
   user: {
     username: string;
   };
+}
+
+export interface FeeSport {
+  id: number;
+  name: string;
+}
+
+export interface FeeCoach {
+  id: number;
+  fullName: string;
+}
+
+export interface FeeBatch {
+  id: number;
+  name: string;
+  sport: FeeSport;
+  coach: FeeCoach;
+}
+
+export interface FeeStudentBatch {
+  id: number;
+  student: FeeStudent;
+  batch: FeeBatch;
 }
 
 // -- List response ----------------------------------------------------
@@ -38,7 +64,9 @@ export interface FeeListItem {
   dueDate: string; // ISO date string
   status: FeeStatus;
   createdAt: string; // ISO date string
-  student: FeeListItemStudent;
+  totalPaid: string;
+  remainingBalance: string;
+  studentBatch: FeeStudentBatch;
 }
 
 export interface FeesPagination {
@@ -75,8 +103,9 @@ export interface GenerateFeesInput {
 
 /**
  * Matches FeeGenerationResult (fee.service.ts) as serialized by
- * src/app/api/admin/fees/generate/route.ts — all primitives, no Decimal
- * fields, no string conversion needed.
+ * src/app/api/admin/fees/generate/route.ts. Phase 8.1: blockedMultiBatch
+ * removed entirely — every active StudentBatch is independently
+ * billable, so there is nothing left to surface as blocked.
  */
 export interface GenerateFeesResult {
   month: number;
@@ -95,14 +124,6 @@ export type WaiveFeeInput = Record<string, never>;
 /**
  * One entry in WaiveFeeResult.payments. Matches PaymentSummary
  * (fee.service.ts) exactly: { id, method, status, amount, paidAt, notes }.
- *
- * method/status are typed here as the literal unions confirmed in
- * prisma/schema.prisma's PaymentMethod/PaymentStatus enums and
- * src/lib/validators/payment.ts's listPaymentsSchema — fee.service.ts's
- * own PaymentSummary interface types these loosely as `string`, but the
- * runtime values are always one of these enum members (verified: the
- * select is a direct, untransformed pull from Payment's own enum
- * columns — no remapping happens before these fields are returned).
  */
 export interface FeeWaivePaymentSummary {
   id: number;
@@ -116,8 +137,8 @@ export interface FeeWaivePaymentSummary {
 /**
  * Matches FeeRecordDetail (fee.service.ts) as serialized by
  * src/app/api/admin/fees/[id]/waive/route.ts's PATCH handler. Includes
- * updatedAt and payments[] — fields the list response (FeeListItem) does
- * not have.
+ * updatedAt and payments[] — fields the list response (FeeListItem)
+ * does not have.
  */
 export interface WaiveFeeResult {
   id: number;
@@ -128,6 +149,8 @@ export interface WaiveFeeResult {
   status: FeeStatus;
   createdAt: string; // ISO date string
   updatedAt: string; // ISO date string
-  student: FeeListItemStudent;
+  totalPaid: string;
+  remainingBalance: string;
+  studentBatch: FeeStudentBatch;
   payments: FeeWaivePaymentSummary[];
 }

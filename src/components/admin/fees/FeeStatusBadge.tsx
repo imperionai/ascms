@@ -7,9 +7,10 @@
 //
 // Only three Badge variants ('default' | 'secondary' | 'destructive')
 // have been confirmed in use anywhere in this codebase, but FeeStatus has
-// four values. WAIVED reuses 'secondary' (same as PENDING) — the two are
-// still distinguishable by label text, but if a fourth Badge variant
-// (e.g. 'outline') actually exists, WAIVED should probably use it instead.
+// five values now (Phase 8.1 added PARTIAL). PARTIAL and WAIVED both
+// reuse 'secondary' alongside PENDING — all three are still
+// distinguishable by label text, but if a fourth Badge variant (e.g.
+// 'outline') actually exists, PARTIAL should probably use it instead.
 // Flagging rather than guessing at an unconfirmed variant.
 
 import { Badge } from '@/components/ui/badge';
@@ -29,6 +30,7 @@ interface StatusConfigEntry {
 
 const STATUS_CONFIG: Record<FeeStatus, StatusConfigEntry> = {
   PENDING: { label: 'Pending', variant: 'secondary' },
+  PARTIAL: { label: 'Partial', variant: 'secondary' },
   OVERDUE: { label: 'Overdue', variant: 'destructive' },
   PAID: { label: 'Paid', variant: 'default' },
   WAIVED: { label: 'Waived', variant: 'secondary' },

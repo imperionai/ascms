@@ -3,9 +3,8 @@
 // Table shell for the fees list. Handles loading (skeleton rows) and
 // empty states internally — same pattern as CoachesTable.
 //
-// No "View Details" column — Fee Management has no detail page in this
-// phase (per approved 5.7A scope). Actions column exists structurally
-// but is populated in Batch 5 (WaiveFeeAction wired into FeeTableRow).
+// Phase 8.1: added a Sport / Batch column (7 columns total, was 6) since
+// FeeRecord is now per-enrollment, not per-student.
 
 import {
   Table,
@@ -26,7 +25,7 @@ interface FeesTableProps {
   isFiltered: boolean;
 }
 
-const COLUMN_COUNT = 6;
+const COLUMN_COUNT = 7;
 const SKELETON_ROW_COUNT = 8;
 
 export function FeesTable({ fees, isLoading, isFiltered }: FeesTableProps) {
@@ -35,6 +34,7 @@ export function FeesTable({ fees, isLoading, isFiltered }: FeesTableProps) {
       <TableHeader>
         <TableRow>
           <TableHead>Student</TableHead>
+          <TableHead>Sport / Batch</TableHead>
           <TableHead>Period</TableHead>
           <TableHead>Amount</TableHead>
           <TableHead>Due Date</TableHead>

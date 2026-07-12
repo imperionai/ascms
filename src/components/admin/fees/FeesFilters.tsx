@@ -141,6 +141,7 @@ export function FeesFilters({
         <SelectContent>
           <SelectItem value={ALL_STATUSES}>All statuses</SelectItem>
           <SelectItem value="PENDING">Pending</SelectItem>
+          <SelectItem value="PARTIAL">Partial</SelectItem>
           <SelectItem value="OVERDUE">Overdue</SelectItem>
           <SelectItem value="PAID">Paid</SelectItem>
           <SelectItem value="WAIVED">Waived</SelectItem>
