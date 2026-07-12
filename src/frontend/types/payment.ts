@@ -105,6 +105,9 @@ export interface ListPaymentsParams {
   limit?: number;
   feeRecordId?: number;
   studentId?: number;
+  sportId?: number;
+  batchId?: number;
+  search?: string;
   method?: PaymentMethod;
   status?: PaymentStatus;
 }

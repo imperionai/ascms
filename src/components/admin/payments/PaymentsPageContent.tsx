@@ -1,11 +1,10 @@
 // src/components/admin/payments/PaymentsPageContent.tsx
 //
-// Single owner of usePayments() for the payments list page. Holds page/
-// method/status/studentId state, composes PaymentsFilters +
-// PaymentsTable + PaymentsPagination + RecordOfflinePaymentAction, and
-// handles loading/error/retry — structurally identical to
-// FeesPageContent, adapted for Payment's three filters (method, status,
-// studentId) instead of Fee's four (status, month, year, studentId).
+// Single owner of usePayments() for the payments list page. Search/Sport/
+// Batch/Status/pagination state lives in the shared useAdminListFilters
+// hook (Phase 8.1 Batch 8b); method is Payment-specific and tracked
+// locally here alongside it, since it isn't one of the shared
+// foundation's supported controls.
 
 'use client';
 
@@ -13,54 +12,50 @@ import { useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { usePayments } from '@/hooks/usePayments';
+import { useAdminListFilters } from '@/hooks/useAdminListFilters';
 import { PaymentsFilters } from './PaymentsFilters';
 import { PaymentsTable } from './PaymentsTable';
 import { PaymentsPagination } from './PaymentsPagination';
 import { RecordOfflinePaymentAction } from './RecordOfflinePaymentAction';
 import type { PaymentMethod, PaymentStatus } from '@/frontend/types/payment';
 
-// Mirrors paginationSchema in src/lib/validators/common.ts exactly
-// (page default 1, limit default 20, limit max 100) — same convention as
-// FeesPageContent/CoachesPageContent.
-const DEFAULT_PAGE = 1;
 const DEFAULT_LIMIT = 20;
 
 export function PaymentsPageContent() {
-  const [page, setPage] = useState(DEFAULT_PAGE);
+  const {
+    filters,
+    isFiltered: isSharedFiltered,
+    setPage,
+    onSearchChange,
+    onSportChange,
+    onBatchChange,
+    onStatusChange,
+    resetFilters,
+  } = useAdminListFilters<PaymentStatus>();
+
   const [method, setMethod] = useState<PaymentMethod | undefined>(undefined);
-  const [status, setStatus] = useState<PaymentStatus | undefined>(undefined);
-  const [studentId, setStudentId] = useState<number | undefined>(undefined);
-
-  const { data, isPending, isError, error, refetch, isFetching } = usePayments({
-    page,
-    limit: DEFAULT_LIMIT,
-    method,
-    status,
-    studentId,
-  });
-
-  // Any active filter resets to page 1 — otherwise a user could land on
-  // an out-of-range page for the new, smaller filtered result set.
-  function resetToFirstPage() {
-    setPage(DEFAULT_PAGE);
-  }
 
   function handleMethodChange(value: PaymentMethod | undefined) {
     setMethod(value);
-    resetToFirstPage();
+    setPage(1);
   }
 
-  function handleStatusChange(value: PaymentStatus | undefined) {
-    setStatus(value);
-    resetToFirstPage();
+  function handleReset() {
+    setMethod(undefined);
+    resetFilters();
   }
 
-  function handleStudentChange(value: number | undefined) {
-    setStudentId(value);
-    resetToFirstPage();
-  }
+  const isFiltered = isSharedFiltered || method !== undefined;
 
-  const isFiltered = method !== undefined || status !== undefined || studentId !== undefined;
+  const { data, isPending, isError, error, refetch, isFetching } = usePayments({
+    page: filters.page,
+    limit: DEFAULT_LIMIT,
+    search: filters.search || undefined,
+    sportId: filters.sportId,
+    batchId: filters.batchId,
+    status: filters.status,
+    method,
+  });
 
   // ── Error state ──────────────────────────────────────────────────────
   if (isError) {
@@ -91,12 +86,18 @@ export function PaymentsPageContent() {
     <div className="space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <PaymentsFilters
+          search={filters.search}
+          sportId={filters.sportId}
+          batchId={filters.batchId}
           method={method}
-          status={status}
-          studentId={studentId}
+          status={filters.status}
+          isFiltered={isFiltered}
+          onSearchChange={onSearchChange}
+          onSportChange={onSportChange}
+          onBatchChange={onBatchChange}
           onMethodChange={handleMethodChange}
-          onStatusChange={handleStatusChange}
-          onStudentChange={handleStudentChange}
+          onStatusChange={onStatusChange}
+          onReset={handleReset}
         />
         <RecordOfflinePaymentAction />
       </div>

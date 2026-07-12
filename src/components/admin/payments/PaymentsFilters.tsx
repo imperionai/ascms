@@ -1,22 +1,25 @@
 // src/components/admin/payments/PaymentsFilters.tsx
 //
-// Method + status + student filter bar above the payments table.
-// listPaymentsSchema also supports a feeRecordId filter, but no UI
-// control is provided for it here — there's no natural free-text/select
-// input for an arbitrary fee record ID in a general filter bar, and
-// nothing in this phase drills down from a Fee row into its payments
-// (5.7A has no fee detail page). Omitted deliberately, not missed.
+// Thin wrapper over the shared AdminFilterBar (Phase 8.1 Batch 8b) for
+// Search/Sport/Batch/Status, plus a Payment-specific Method select
+// composed alongside it -- Method (ONLINE/OFFLINE) isn't one of the
+// shared foundation's supported controls, so it's rendered here directly.
+// AdminFilterBar is rendered WITHOUT its own Reset button (onReset/
+// isFiltered omitted from it) -- a single combined Reset button lives
+// here instead, after Method, so there's only one Reset control on the
+// page, clearing both the shared filters and method together.
 //
-// Student filtering reuses the exact same useStudents pattern as
-// FeesFilters (page: 1, limit: 100, resolved via a Select).
-//
-// No year/month fields here, unlike FeesFilters — listPaymentsSchema has
-// no such params; a payment's period is only visible via its nested
-// feeRecord, not filterable directly.
+// The old studentId-exact-match dropdown is retired from this filter bar
+// -- per the approved 8b control list, Payments exposes Search/Sport/
+// Batch/Status (plus Method) only, no separate Student selector.
+// studentId remains supported end-to-end (validator/service/route/types)
+// for any future direct per-student use, just no longer surfaced as a
+// filter-bar control here.
 
 'use client';
 
-import { useStudents } from '@/hooks/useStudents';
+import { X } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import {
   Select,
   SelectContent,
@@ -24,59 +27,62 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { AdminFilterBar, type AdminFilterBarStatusOption } from '@/components/admin/shared/AdminFilterBar';
 import type { PaymentMethod, PaymentStatus } from '@/frontend/types/payment';
 
-const STUDENT_OPTIONS_LIMIT = 100;
-
-/** Sentinels for "no filter" — Select can't carry an undefined value. */
+/** Sentinel for "no filter" -- Select can't carry an undefined value. */
 const ALL_METHODS = 'ALL' as const;
-const ALL_STATUSES = 'ALL' as const;
-const ALL_STUDENTS = 'ALL' as const;
+
+const STATUS_OPTIONS: AdminFilterBarStatusOption<PaymentStatus>[] = [
+  { value: 'PENDING', label: 'Pending' },
+  { value: 'COMPLETED', label: 'Completed' },
+  { value: 'FAILED', label: 'Failed' },
+  { value: 'REFUNDED', label: 'Refunded' },
+];
 
 interface PaymentsFiltersProps {
+  search: string;
+  sportId: number | undefined;
+  batchId: number | undefined;
   method: PaymentMethod | undefined;
   status: PaymentStatus | undefined;
-  studentId: number | undefined;
+  isFiltered: boolean;
+  onSearchChange: (value: string) => void;
+  onSportChange: (sportId: number | undefined) => void;
+  onBatchChange: (batchId: number | undefined) => void;
   onMethodChange: (method: PaymentMethod | undefined) => void;
   onStatusChange: (status: PaymentStatus | undefined) => void;
-  onStudentChange: (studentId: number | undefined) => void;
+  onReset: () => void;
 }
 
 export function PaymentsFilters({
+  search,
+  sportId,
+  batchId,
   method,
   status,
-  studentId,
+  isFiltered,
+  onSearchChange,
+  onSportChange,
+  onBatchChange,
   onMethodChange,
   onStatusChange,
-  onStudentChange,
+  onReset,
 }: PaymentsFiltersProps) {
-  const { data: studentsData, isPending: isLoadingStudents } = useStudents({
-    page: 1,
-    limit: STUDENT_OPTIONS_LIMIT,
-  });
-  const studentOptions = studentsData?.students ?? [];
-
   return (
     <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
-      <Select
-        value={studentId !== undefined ? String(studentId) : ALL_STUDENTS}
-        onValueChange={(value) =>
-          onStudentChange(value && value !== ALL_STUDENTS ? Number(value) : undefined)
-        }
-        disabled={isLoadingStudents}
-      >
-        <SelectTrigger className="sm:w-48" aria-label="Filter by student">
-          <SelectValue placeholder={isLoadingStudents ? 'Loading students…' : 'All students'} />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value={ALL_STUDENTS}>All students</SelectItem>
-          {studentOptions.map((student) => (
-            <SelectItem key={student.id} value={String(student.id)}>
-              {student.fullName}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <AdminFilterBar<PaymentStatus>
+        search={search}
+        onSearchChange={onSearchChange}
+        searchPlaceholder="Search by name, username, or student ID…"
+        sportId={sportId}
+        onSportChange={onSportChange}
+        batchId={batchId}
+        onBatchChange={onBatchChange}
+        status={status}
+        onStatusChange={onStatusChange}
+        statusOptions={STATUS_OPTIONS}
+      />
 
       <Select
         value={method ?? ALL_METHODS}
@@ -94,23 +100,15 @@ export function PaymentsFilters({
         </SelectContent>
       </Select>
 
-      <Select
-        value={status ?? ALL_STATUSES}
-        onValueChange={(value) =>
-          onStatusChange(value && value !== ALL_STATUSES ? (value as PaymentStatus) : undefined)
-        }
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={onReset}
+        disabled={!isFiltered}
       >
-        <SelectTrigger className="sm:w-40" aria-label="Filter by status">
-          <SelectValue placeholder="All statuses" />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value={ALL_STATUSES}>All statuses</SelectItem>
-          <SelectItem value="PENDING">Pending</SelectItem>
-          <SelectItem value="COMPLETED">Completed</SelectItem>
-          <SelectItem value="FAILED">Failed</SelectItem>
-          <SelectItem value="REFUNDED">Refunded</SelectItem>
-        </SelectContent>
-      </Select>
+        <X /> Reset Filters
+      </Button>
     </div>
   );
 }
