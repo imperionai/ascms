@@ -1,69 +1,51 @@
 // src/components/admin/receipts/ReceiptsPageContent.tsx
 //
-// Single owner of useReceipts() for the receipts list page. Holds page/
-// month/year/studentId state, composes ReceiptsFilters + ReceiptsTable +
-// ReceiptsPagination — structurally identical to FeesPageContent/
-// PaymentsPageContent.
+// Single owner of useReceipts() for the receipts list page. Filter state
+// now lives in the shared useAdminListFilters hook (Phase 8.1 Batch 8b) --
+// this component only feeds useReceipts() with the resulting filters and
+// renders ReceiptsFilters/ReceiptsTable/ReceiptsPagination.
 //
-// No action area — Receipt has no admin mutation route (confirmed:
-// receipt.service.ts exposes no admin-triggered create/update/delete
-// route; createReceiptService is invoked internally by
-// payment.service.ts, not from a dedicated admin endpoint). Unlike
-// FeesPageContent (GenerateFeesAction) and PaymentsPageContent
-// (RecordOfflinePaymentAction), there is nothing to render in that slot.
+// No action area — Receipt has no admin mutation route (createReceiptService
+// is invoked internally by payment.service.ts, not from a dedicated admin
+// endpoint) — unchanged from before this batch.
 
 'use client';
 
-import { useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useReceipts } from '@/hooks/useReceipts';
+import { useAdminListFilters } from '@/hooks/useAdminListFilters';
 import { ReceiptsFilters } from './ReceiptsFilters';
 import { ReceiptsTable } from './ReceiptsTable';
 import { ReceiptsPagination } from './ReceiptsPagination';
+import type { ReceiptFeeRecordStatus } from '@/frontend/types/receipt';
 
-// Mirrors paginationSchema in src/lib/validators/common.ts exactly
-// (page default 1, limit default 20, limit max 100) — same convention as
-// FeesPageContent/PaymentsPageContent.
-const DEFAULT_PAGE = 1;
 const DEFAULT_LIMIT = 20;
 
 export function ReceiptsPageContent() {
-  const [page, setPage] = useState(DEFAULT_PAGE);
-  const [month, setMonth] = useState<number | undefined>(undefined);
-  const [year, setYear] = useState<number | undefined>(undefined);
-  const [studentId, setStudentId] = useState<number | undefined>(undefined);
+  const {
+    filters,
+    isFiltered,
+    setPage,
+    onSearchChange,
+    onSportChange,
+    onBatchChange,
+    onStatusChange,
+    onMonthChange,
+    onYearChange,
+    resetFilters,
+  } = useAdminListFilters<ReceiptFeeRecordStatus>();
 
   const { data, isPending, isError, error, refetch, isFetching } = useReceipts({
-    page,
+    page: filters.page,
     limit: DEFAULT_LIMIT,
-    month,
-    year,
-    studentId,
+    search: filters.search || undefined,
+    sportId: filters.sportId,
+    batchId: filters.batchId,
+    status: filters.status,
+    month: filters.month,
+    year: filters.year,
   });
-
-  // Any active filter resets to page 1 — otherwise a user could land on
-  // an out-of-range page for the new, smaller filtered result set.
-  function resetToFirstPage() {
-    setPage(DEFAULT_PAGE);
-  }
-
-  function handleMonthChange(value: number | undefined) {
-    setMonth(value);
-    resetToFirstPage();
-  }
-
-  function handleYearChange(value: number | undefined) {
-    setYear(value);
-    resetToFirstPage();
-  }
-
-  function handleStudentChange(value: number | undefined) {
-    setStudentId(value);
-    resetToFirstPage();
-  }
-
-  const isFiltered = month !== undefined || year !== undefined || studentId !== undefined;
 
   // ── Error state ──────────────────────────────────────────────────────
   if (isError) {
@@ -93,12 +75,20 @@ export function ReceiptsPageContent() {
   return (
     <div className="space-y-4">
       <ReceiptsFilters
-        month={month}
-        year={year}
-        studentId={studentId}
-        onMonthChange={handleMonthChange}
-        onYearChange={handleYearChange}
-        onStudentChange={handleStudentChange}
+        search={filters.search}
+        sportId={filters.sportId}
+        batchId={filters.batchId}
+        status={filters.status}
+        month={filters.month}
+        year={filters.year}
+        isFiltered={isFiltered}
+        onSearchChange={onSearchChange}
+        onSportChange={onSportChange}
+        onBatchChange={onBatchChange}
+        onStatusChange={onStatusChange}
+        onMonthChange={onMonthChange}
+        onYearChange={onYearChange}
+        onReset={resetFilters}
       />
 
       <div className="rounded-lg border border-border bg-card">

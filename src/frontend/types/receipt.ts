@@ -99,8 +99,12 @@ export interface ListReceiptsParams {
   page?: number;
   limit?: number;
   studentId?: number;
+  sportId?: number;
+  batchId?: number;
+  search?: string;
   year?: number;
   month?: number;
+  status?: ReceiptFeeRecordStatus;
 }
 
 // -- WhatsApp resend response ----------------------------------------------
