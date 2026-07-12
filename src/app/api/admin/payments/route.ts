@@ -3,6 +3,8 @@
 // Admin only. Role enforcement handled by middleware.
 // Replaces the 501 stub from Phase 1.1.
 // No business logic here — all work is in payment.service.ts.
+//
+// Phase 8.1 Batch 8b: added search, sportId, batchId query params.
 
 import { NextRequest } from 'next/server'
 import { listPaymentsSchema } from '@/lib/validators/payment'
@@ -21,6 +23,9 @@ export async function GET(request: NextRequest) {
       limit:       searchParams.get('limit')       ?? undefined,
       feeRecordId: searchParams.get('feeRecordId') ?? undefined,
       studentId:   searchParams.get('studentId')   ?? undefined,
+      sportId:     searchParams.get('sportId')     ?? undefined,
+      batchId:     searchParams.get('batchId')     ?? undefined,
+      search:      searchParams.get('search')      ?? undefined,
       method:      searchParams.get('method')      ?? undefined,
       status:      searchParams.get('status')      ?? undefined,
     }

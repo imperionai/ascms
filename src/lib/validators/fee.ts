@@ -2,7 +2,7 @@
 // Zod validation schemas for fee management.
 // Follows src/lib/validators/student.ts and batch.ts conventions exactly.
 // All IDs are Int (number), not string/cuid.
-// status filter uses FeeStatus enum values: PENDING | PAID | OVERDUE | WAIVED
+// status filter uses FeeStatus enum values: PENDING | PARTIAL | PAID | OVERDUE | WAIVED
 // OVERDUE is a valid filter value — translated to a DB-level query in the service layer.
 
 import { z } from 'zod'
@@ -36,12 +36,37 @@ export type GenerateFeeInput = z.infer<typeof generateFeeSchema>
 // Admin lists fee records with optional filters.
 // All numeric query params require z.coerce (query strings are always strings).
 // status = OVERDUE translates to { status: PENDING, dueDate: { lt: now } } in service.
+//
+// Phase 8.1 Batch 8b: added search (student name/username/ID), sportId,
+// batchId — the Sport→Batch cascading filter bar shared across every
+// admin list module. Also fixes a pre-existing gap: PARTIAL was missing
+// from this enum even though it has been a valid FeeStatus value since
+// the StudentBatch billing redesign — a PARTIAL fee could never be
+// filtered for admin review until now.
 
 export const listFeesSchema = paginationSchema.extend({
   studentId: z.coerce
     .number()
     .int()
     .positive('Student ID must be a positive integer')
+    .optional(),
+
+  sportId: z.coerce
+    .number()
+    .int()
+    .positive('Sport ID must be a positive integer')
+    .optional(),
+
+  batchId: z.coerce
+    .number()
+    .int()
+    .positive('Batch ID must be a positive integer')
+    .optional(),
+
+  search: z
+    .string()
+    .trim()
+    .max(100, 'Search term must not exceed 100 characters')
     .optional(),
 
   month: z.coerce
@@ -58,8 +83,8 @@ export const listFeesSchema = paginationSchema.extend({
     .optional(),
 
   status: z
-    .enum(['PENDING', 'PAID', 'OVERDUE', 'WAIVED'], {
-      error: 'Status must be PENDING, PAID, OVERDUE, or WAIVED',
+    .enum(['PENDING', 'PARTIAL', 'PAID', 'OVERDUE', 'WAIVED'], {
+      error: 'Status must be PENDING, PARTIAL, PAID, OVERDUE, or WAIVED',
     })
     .optional(),
 })

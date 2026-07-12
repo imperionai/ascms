@@ -22,11 +22,22 @@
 // the remaining balance AS OF that specific payment (not the fee's current
 // balance), since later payments must not retroactively change what an
 // earlier receipt reports.
+//
+// Phase 8.1 Batch 8b: listReceiptsService gains search/sportId/batchId/
+// status. Receipt has no native status column — status filters on the
+// FeeStatus of the receipt's underlying FeeRecord (Receipt → Payment →
+// FeeRecord → FeeStatus), reusing translateStatusFilter from fee.service.ts
+// for the OVERDUE lazy-computation logic (one definition, not two).
+// search/sportId/batchId/studentId all narrow through the same
+// payment.feeRecord.studentBatch relation, built incrementally so they
+// compose (AND semantics) instead of overwriting each other.
 
 import { Prisma }           from '@prisma/client'
 import { prisma }           from '@/lib/prisma'
 import { logger }           from '@/lib/logger'
 import { AppError, Errors } from '@/lib/errors'
+import { translateStatusFilter } from '@/lib/fee/fee.service'
+import { buildStudentSearchFilter } from '@/lib/search'
 import { generateReceiptNumber }  from '@/lib/receipt'
 import { generateReceiptPdf }     from '@/lib/pdf/pdf.service'
 import { uploadReceiptPdf }       from '@/lib/storage/blob'
@@ -477,41 +488,37 @@ export async function resendWhatsAppReceiptService(
 
 // ── listReceiptsService ─────────────────────────────────────────────────────────
 // Returns paginated receipts for admin view.
-// Supports filtering by studentId, year, and month.
-// studentId/month filters join through payment → feeRecord → studentBatch.
+// Supports filtering by studentId, sportId, batchId, search (student name/
+// username/ID), year, month, and status (the underlying FeeRecord's
+// FeeStatus, including OVERDUE's lazy computation).
+// studentId/sportId/batchId/search all narrow through the SAME
+// payment.feeRecord.studentBatch relation — built incrementally so they
+// compose (AND semantics) instead of overwriting each other.
 
 export async function listReceiptsService(
   input: ListReceiptsInput
 ): Promise<ListReceiptsResult> {
 
-  const { page, limit, studentId, year, month } = input
+  const { page, limit, studentId, sportId, batchId, search, year, month, status } = input
   const skip = (page - 1) * limit
 
+  const feeRecordWhere: Prisma.FeeRecordWhereInput = {}
+  if (month !== undefined) feeRecordWhere.month = month
+  if (status !== undefined) Object.assign(feeRecordWhere, translateStatusFilter(status))
+
+  const studentBatchWhere: Prisma.StudentBatchWhereInput = {}
+  if (studentId !== undefined) studentBatchWhere.studentId = studentId
+  if (batchId !== undefined) studentBatchWhere.batchId = batchId
+  if (sportId !== undefined) studentBatchWhere.batch = { sportId }
+  if (search) studentBatchWhere.student = buildStudentSearchFilter(search)
+  if (Object.keys(studentBatchWhere).length > 0) {
+    feeRecordWhere.studentBatch = studentBatchWhere
+  }
+
   const where: Prisma.ReceiptWhereInput = {}
-
-  if (studentId !== undefined) {
-    where.payment = {
-      feeRecord: { studentBatch: { studentId } },
-    }
-  }
-
-  if (year !== undefined) {
-    where.year = year
-  }
-
-  if (month !== undefined) {
-    // month filter requires joining through payment → feeRecord.month
-    // merge with existing payment filter if studentId already set
-    where.payment = {
-      ...(where.payment as Prisma.PaymentWhereInput | undefined),
-      feeRecord: {
-        ...(
-          (where.payment as Prisma.PaymentWhereInput | undefined)
-            ?.feeRecord as Prisma.FeeRecordWhereInput | undefined
-        ),
-        month,
-      },
-    }
+  if (year !== undefined) where.year = year
+  if (Object.keys(feeRecordWhere).length > 0) {
+    where.payment = { feeRecord: feeRecordWhere }
   }
 
   const [rawReceipts, total] = await prisma.$transaction([
@@ -730,7 +737,9 @@ function monthName(month: number): string {
 // Returns current month + previous 2 months as (month, year) pairs.
 // Year-boundary safe — e.g. Feb 2027 → Dec 2026, Jan 2027, Feb 2027.
 // Mirrors the same function in fee.service.ts — defined locally to keep
-// receipt.service.ts self-contained with no cross-service imports.
+// receipt.service.ts self-contained with no cross-service imports beyond
+// translateStatusFilter (status filtering) and buildStudentSearchFilter
+// (search filtering), both explicitly narrow, single-purpose imports.
 
 function compute3MonthWindow(
   now: Date

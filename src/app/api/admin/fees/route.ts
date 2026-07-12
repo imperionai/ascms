@@ -3,6 +3,8 @@
 // Admin only. Role enforcement handled by middleware.
 // No business logic here — all work is in fee.service.ts.
 // Prisma.Decimal fields (amount) are serialized to string in this layer.
+//
+// Phase 8.1 Batch 8b: added search, sportId, batchId query params.
 
 import { NextRequest } from 'next/server'
 import { listFeesSchema } from '@/lib/validators/fee'
@@ -20,6 +22,9 @@ export async function GET(request: NextRequest) {
       page:      searchParams.get('page')      ?? undefined,
       limit:     searchParams.get('limit')     ?? undefined,
       studentId: searchParams.get('studentId') ?? undefined,
+      sportId:   searchParams.get('sportId')   ?? undefined,
+      batchId:   searchParams.get('batchId')   ?? undefined,
+      search:    searchParams.get('search')    ?? undefined,
       month:     searchParams.get('month')     ?? undefined,
       year:      searchParams.get('year')      ?? undefined,
       status:    searchParams.get('status')    ?? undefined,

@@ -3,6 +3,9 @@
 // Admin only. Role enforcement handled by middleware.
 // No business logic here — all work is in receipt.service.ts.
 // Prisma.Decimal fields (payment.amount) serialized to string in this layer.
+//
+// Phase 8.1 Batch 8b: added search, sportId, batchId, status query params —
+// status filters on the underlying FeeRecord's FeeStatus.
 
 import { NextRequest } from 'next/server'
 import { listReceiptsSchema } from '@/lib/validators/receipt'
@@ -20,8 +23,12 @@ export async function GET(request: NextRequest) {
       page:      searchParams.get('page')      ?? undefined,
       limit:     searchParams.get('limit')     ?? undefined,
       studentId: searchParams.get('studentId') ?? undefined,
+      sportId:   searchParams.get('sportId')   ?? undefined,
+      batchId:   searchParams.get('batchId')   ?? undefined,
+      search:    searchParams.get('search')    ?? undefined,
       year:      searchParams.get('year')      ?? undefined,
       month:     searchParams.get('month')     ?? undefined,
+      status:    searchParams.get('status')    ?? undefined,
     }
 
     // 2. Validate query params

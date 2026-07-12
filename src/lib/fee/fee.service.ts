@@ -19,11 +19,20 @@
 // This is the one thing kept dynamic per the locked architecture decision;
 // FeeRecord.status itself (PENDING/PARTIAL/PAID/WAIVED) remains a written
 // column, same pattern as it always has been, updated by payment.service.ts.
+//
+// Phase 8.1 Batch 8b: listFeesService gains search/sportId/batchId — all
+// three merge into a single studentBatch where-clause, built incrementally,
+// so studentId/sportId/batchId/search can all be combined (AND semantics)
+// without overwriting each other. buildStudentSearchFilter is shared with
+// payment.service.ts and receipt.service.ts (src/lib/search.ts) so the
+// "search by student name/username/ID" definition lives in exactly one
+// place.
 
 import { Prisma, FeeStatus } from '@prisma/client'
 import { prisma }            from '@/lib/prisma'
 import { logger }            from '@/lib/logger'
 import { AppError, Errors }  from '@/lib/errors'
+import { buildStudentSearchFilter } from '@/lib/search'
 import type {
   GenerateFeeInput,
   ListFeesInput,
@@ -186,6 +195,10 @@ export function computeFeeBalance(
 // OVERDUE cannot be filtered via a direct DB column — it maps to PENDING + dueDate < now.
 // PENDING maps to PENDING + dueDate >= now (excludes overdue records).
 // PARTIAL, PAID, and WAIVED map directly to their DB values.
+//
+// Exported so receipt.service.ts can reuse the exact same OVERDUE-lazy
+// logic when filtering receipts by their underlying FeeRecord's status —
+// one definition, not two.
 
 export function translateStatusFilter(
   status: FeeStatus
@@ -376,24 +389,35 @@ export async function generateFeesService(
 
 // ── listFeesService ──────────────────────────────────────────────────────────────
 // Returns paginated fee records for admin view.
-// Supports filtering by studentId (joins through studentBatch), month, year,
-// and status.
+// Supports filtering by studentId, sportId, batchId (all join through
+// studentBatch), search (student name/username/ID — see buildStudentSearchFilter),
+// month, year, and status.
 // OVERDUE filter is translated to { status: PENDING, dueDate: { lt: now } }.
 // PENDING filter is translated to { status: PENDING, dueDate: { gte: now } }.
 // All returned records have their status resolved before returning, and
 // totalPaid/remainingBalance computed from their payments.
+//
+// studentId/sportId/batchId/search all narrow through the SAME
+// studentBatch relation — built incrementally into one object so they
+// compose (AND semantics) instead of overwriting each other if more than
+// one is supplied at once.
 
 export async function listFeesService(
   input: ListFeesInput
 ): Promise<ListFeesResult> {
 
-  const { page, limit, studentId, month, year, status } = input
+  const { page, limit, studentId, sportId, batchId, search, month, year, status } = input
   const skip = (page - 1) * limit
 
   const where: Prisma.FeeRecordWhereInput = {}
 
-  if (studentId !== undefined) {
-    where.studentBatch = { studentId }
+  const studentBatchWhere: Prisma.StudentBatchWhereInput = {}
+  if (studentId !== undefined) studentBatchWhere.studentId = studentId
+  if (batchId !== undefined) studentBatchWhere.batchId = batchId
+  if (sportId !== undefined) studentBatchWhere.batch = { sportId }
+  if (search) studentBatchWhere.student = buildStudentSearchFilter(search)
+  if (Object.keys(studentBatchWhere).length > 0) {
+    where.studentBatch = studentBatchWhere
   }
 
   if (month !== undefined) {

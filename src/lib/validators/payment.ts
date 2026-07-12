@@ -51,6 +51,9 @@ export type OfflinePaymentInput = z.infer<typeof offlinePaymentSchema>
 // -- List Payments Schema ----------------------------------------------------
 // Admin lists payment records with optional filters.
 // All numeric query params use z.coerce -- query strings are always strings.
+//
+// Phase 8.1 Batch 8b: added search (student name/username/ID), sportId,
+// batchId -- the shared Sport->Batch cascading filter bar.
 
 export const listPaymentsSchema = paginationSchema.extend({
   feeRecordId: z.coerce
@@ -63,6 +66,24 @@ export const listPaymentsSchema = paginationSchema.extend({
     .number()
     .int()
     .positive('Student ID must be a positive integer')
+    .optional(),
+
+  sportId: z.coerce
+    .number()
+    .int()
+    .positive('Sport ID must be a positive integer')
+    .optional(),
+
+  batchId: z.coerce
+    .number()
+    .int()
+    .positive('Batch ID must be a positive integer')
+    .optional(),
+
+  search: z
+    .string()
+    .trim()
+    .max(100, 'Search term must not exceed 100 characters')
     .optional(),
 
   method: z
