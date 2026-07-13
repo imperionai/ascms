@@ -1,9 +1,14 @@
 // src/components/coach/performance/CoachPerformancePageContent.tsx
 //
 // Single owner of useCoachPerformance() for the coach's performance
-// history page. Holds page/studentId state, composes
-// CoachPerformanceFilters + CoachPerformanceTable + CoachPerformancePagination,
-// and handles loading/error/retry — same structure as StudentsPageContent.
+// history page. search/page now come from the shared useAdminListFilters
+// hook (Phase 8.1 Batch 8c); studentId remains local state — it's
+// Performance's own genuinely different filter (exact student, ownership-
+// checked server-side), not part of the shared foundation's fields.
+// Reset clears both — the shared search via resetFilters() AND studentId,
+// since Reset Filters should restore the whole filter bar, not just the
+// AdminFilterBar-owned portion.
+//
 // RecordPerformanceAction (Batch 7a) sits above the filters, unchanged
 // from its original placement.
 
@@ -13,24 +18,22 @@ import { useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useCoachPerformance } from '@/hooks/useCoachPerformance';
+import { useAdminListFilters } from '@/hooks/useAdminListFilters';
 import { RecordPerformanceAction } from './RecordPerformanceAction';
 import { CoachPerformanceFilters } from './CoachPerformanceFilters';
 import { CoachPerformanceTable } from './CoachPerformanceTable';
 import { CoachPerformancePagination } from './CoachPerformancePagination';
 
-// Mirrors paginationSchema in src/lib/validators/common.ts exactly
-// (page default 1, limit default 20, limit max 100) — same convention as
-// StudentsPageContent's DEFAULT_PAGE/DEFAULT_LIMIT constants.
-const DEFAULT_PAGE = 1;
 const DEFAULT_LIMIT = 20;
 
 export function CoachPerformancePageContent() {
-  const [page, setPage] = useState(DEFAULT_PAGE);
+  const { filters, setPage, onSearchChange, resetFilters } = useAdminListFilters();
   const [studentId, setStudentId] = useState<number | undefined>(undefined);
 
   const { data, isPending, isError, error, refetch, isFetching } = useCoachPerformance({
-    page,
+    page: filters.page,
     limit: DEFAULT_LIMIT,
+    search: filters.search || undefined,
     studentId,
   });
 
@@ -38,10 +41,15 @@ export function CoachPerformancePageContent() {
   // land on an out-of-range page for the new, smaller filtered result set.
   function handleStudentIdChange(value: number | undefined) {
     setStudentId(value);
-    setPage(DEFAULT_PAGE);
+    setPage(1);
   }
 
-  const isFiltered = studentId !== undefined;
+  function handleReset() {
+    setStudentId(undefined);
+    resetFilters();
+  }
+
+  const isFiltered = filters.search.trim().length > 0 || studentId !== undefined;
 
   // ── Error state ──────────────────────────────────────────────────────
   // Renders instead of filters/table/pagination entirely, same pattern as
@@ -82,10 +90,17 @@ export function CoachPerformancePageContent() {
         <RecordPerformanceAction />
       </div>
 
-      <CoachPerformanceFilters
-        studentId={studentId}
-        onStudentIdChange={handleStudentIdChange}
-      />
+      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
+        <CoachPerformanceFilters
+          search={filters.search}
+          studentId={studentId}
+          onSearchChange={onSearchChange}
+          onStudentIdChange={handleStudentIdChange}
+        />
+        <Button type="button" variant="outline" size="sm" onClick={handleReset}>
+          Reset Filters
+        </Button>
+      </div>
 
       <p className="text-xs text-muted-foreground">Sorted by most recent evaluation date first.</p>
 

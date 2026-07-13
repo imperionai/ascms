@@ -89,6 +89,7 @@ export interface CoachPerformanceParams {
   page?: number;
   limit?: number;
   studentId?: number;
+  search?: string;
 }
 
 // ── GET /api/student/performance (query params) ──────────────────────────

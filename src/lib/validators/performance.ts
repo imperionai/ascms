@@ -68,6 +68,10 @@ export const listPerformanceSchema = paginationSchema.extend({
     .int()
     .positive('Student ID must be a positive integer')
     .optional(),
+  search: z
+    .string()
+    .max(100, 'Search term must not exceed 100 characters')
+    .trim()
+    .optional(),
 })
-
 export type ListPerformanceInput = z.infer<typeof listPerformanceSchema>

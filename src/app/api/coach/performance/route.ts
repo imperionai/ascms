@@ -36,6 +36,7 @@ export async function GET(request: NextRequest) {
       page:      searchParams.get('page')      ?? undefined,
       limit:     searchParams.get('limit')     ?? undefined,
       studentId: searchParams.get('studentId') ?? undefined,
+      search:    searchParams.get('search')    ?? undefined,
     }
 
     // 3. Validate query params — throw so handleApiError handles all failures uniformly

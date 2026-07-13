@@ -13,6 +13,7 @@ import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import { logger } from '@/lib/logger'
 import { Errors } from '@/lib/errors'
+import { buildStudentSearchFilter } from '@/lib/search'
 import type {
   CreatePerformanceInput,
   ListPerformanceInput,
@@ -203,7 +204,7 @@ export async function getCoachPerformanceService(
     throw Errors.NOT_FOUND('Coach')
   }
 
-  const { page, limit, studentId } = input
+  const { page, limit, studentId, search } = input
   const skip = (page - 1) * limit
 
   const where: Prisma.PerformanceWhereInput = { coachId: coach.id }
@@ -212,6 +213,16 @@ export async function getCoachPerformanceService(
     await assertStudentExists(studentId)
     await assertStudentAssignedToCoach(studentId, coach.id)
     where.studentId = studentId
+  }
+
+  // Phase 8.1 Batch 8c: search matches the evaluated student's name/
+  // username/phone/ID — joins through Performance's direct `student`
+  // relation (not studentBatch, since Performance has no batch/sport link
+  // at all — the architectural gap flagged in this batch's audit). Can be
+  // combined with studentId, though the UI only ever supplies one or the
+  // other in practice.
+  if (search) {
+    where.student = buildStudentSearchFilter(search)
   }
 
   const [performances, total] = await prisma.$transaction([
