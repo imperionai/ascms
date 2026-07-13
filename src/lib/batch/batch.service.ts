@@ -28,8 +28,9 @@ export interface BatchSummary {
   isActive:     boolean
   createdAt:    Date
   sport: {
-    id:   number
-    name: string
+    id:       number
+    name:     string
+    isActive: boolean
   }
   coach: {
     id:       number
@@ -85,6 +86,13 @@ export interface CreateBatchResult {
 }
 
 // ── listBatchesService ────────────────────────────────────────────────────────
+// Phase 8.1 bugfix: sport.isActive was missing from this select — every
+// consumer of this endpoint (AssignBatchAction, TransferBatchAction, any
+// other cascading Sport→Batch dropdown built on useBatchOptions) filters
+// on batch.sport.isActive, but that field was silently undefined at
+// runtime, so every batch failed eligibility regardless of its actual
+// state. getBatchService/updateBatchService already selected this field
+// correctly — only this list endpoint had drifted.
 
 export async function listBatchesService(
   input: ListBatchesInput
@@ -121,8 +129,9 @@ export async function listBatchesService(
         createdAt:    true,
         sport: {
           select: {
-            id:   true,
-            name: true,
+            id:       true,
+            name:     true,
+            isActive: true,
           },
         },
         coach: {
