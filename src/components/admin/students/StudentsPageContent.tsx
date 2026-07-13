@@ -1,59 +1,45 @@
 // src/components/admin/students/StudentsPageContent.tsx
 //
-// Single owner of useStudents() for the students list page. Holds page/
-// status/search state, composes StudentsFilters + StudentsTable +
-// StudentsPagination, and handles loading/error/retry — same structure as
-// DashboardPageContent (Phase 5.2).
+// Single owner of useStudents() for the students list page. Filter state
+// now lives in the shared useAdminListFilters hook (Phase 8.1 Batch 8c) --
+// this component only feeds useStudents() with the resulting filters and
+// renders StudentsFilters/StudentsTable/StudentsPagination.
 
 'use client';
 
-import { useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useStudents } from '@/hooks/useStudents';
+import { useAdminListFilters } from '@/hooks/useAdminListFilters';
 import { StudentsFilters } from './StudentsFilters';
 import { StudentsTable } from './StudentsTable';
 import { StudentsPagination } from './StudentsPagination';
 import type { StudentStatus } from '@/frontend/types/student';
 
-// Mirrors paginationSchema in src/lib/validators/common.ts exactly
-// (page default 1, limit default 20, limit max 100) — kept explicit here
-// rather than omitted, so the frontend's assumption about the backend
-// default is visible and won't silently drift if that schema ever changes.
-const DEFAULT_PAGE = 1;
 const DEFAULT_LIMIT = 20;
 
 export function StudentsPageContent() {
-  const [page, setPage] = useState(DEFAULT_PAGE);
-  const [status, setStatus] = useState<StudentStatus | undefined>(undefined);
-  const [search, setSearch] = useState('');
+  const {
+    filters,
+    isFiltered,
+    setPage,
+    onSearchChange,
+    onSportChange,
+    onBatchChange,
+    onStatusChange,
+    resetFilters,
+  } = useAdminListFilters<StudentStatus>();
 
   const { data, isPending, isError, error, refetch, isFetching } = useStudents({
-    page,
+    page: filters.page,
     limit: DEFAULT_LIMIT,
-    status,
-    search: search || undefined,
+    search: filters.search || undefined,
+    sportId: filters.sportId,
+    batchId: filters.batchId,
+    status: filters.status,
   });
 
-  // Any active filter/search resets to page 1 — otherwise a user could land
-  // on an out-of-range page for the new, smaller filtered result set.
-  function handleSearchChange(value: string) {
-    setSearch(value);
-    setPage(DEFAULT_PAGE);
-  }
-
-  function handleStatusChange(value: StudentStatus | undefined) {
-    setStatus(value);
-    setPage(DEFAULT_PAGE);
-  }
-
-  const isFiltered = search.trim().length > 0 || status !== undefined;
-
   // ── Error state ──────────────────────────────────────────────────────
-  // Renders instead of filters/table/pagination entirely, same pattern as
-  // DashboardPageContent — StudentsTable/StudentsPagination have no fetch/
-  // error state of their own, isLoading/data are supplied entirely by this
-  // component.
   if (isError) {
     return (
       <div className="rounded-lg border border-destructive/50 bg-destructive/5 p-6 text-center">
@@ -81,10 +67,16 @@ export function StudentsPageContent() {
   return (
     <div className="space-y-4">
       <StudentsFilters
-        search={search}
-        status={status}
-        onSearchChange={handleSearchChange}
-        onStatusChange={handleStatusChange}
+        search={filters.search}
+        sportId={filters.sportId}
+        batchId={filters.batchId}
+        status={filters.status}
+        isFiltered={isFiltered}
+        onSearchChange={onSearchChange}
+        onSportChange={onSportChange}
+        onBatchChange={onBatchChange}
+        onStatusChange={onStatusChange}
+        onReset={resetFilters}
       />
 
       <div className="rounded-lg border border-border bg-card">

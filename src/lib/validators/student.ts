@@ -18,6 +18,16 @@ export const listStudentsSchema = paginationSchema.extend({
     .max(100, 'Search term must not exceed 100 characters')
     .trim()
     .optional(),
+  sportId: z.coerce
+    .number()
+    .int()
+    .positive('Sport ID must be a positive integer')
+    .optional(),
+  batchId: z.coerce
+    .number()
+    .int()
+    .positive('Batch ID must be a positive integer')
+    .optional(),
 })
 
 export type ListStudentsInput = z.infer<typeof listStudentsSchema>

@@ -15,10 +15,12 @@ export async function GET(request: NextRequest) {
     // 1. Parse query params
     const { searchParams } = request.nextUrl
     const query = {
-      page:   searchParams.get('page')   ?? undefined,
-      limit:  searchParams.get('limit')  ?? undefined,
-      status: searchParams.get('status') ?? undefined,
-      search: searchParams.get('search') ?? undefined,
+      page:    searchParams.get('page')    ?? undefined,
+      limit:   searchParams.get('limit')   ?? undefined,
+      status:  searchParams.get('status')  ?? undefined,
+      search:  searchParams.get('search')  ?? undefined,
+      sportId: searchParams.get('sportId') ?? undefined,
+      batchId: searchParams.get('batchId') ?? undefined,
     }
 
     // 2. Validate query params

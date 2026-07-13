@@ -6,7 +6,9 @@
 
 import { prisma } from '@/lib/prisma'
 import { logger } from '@/lib/logger'
-import { AppError, Errors } from '@/lib/errors'
+import { AppError, Errors }  from '@/lib/errors'
+import { Prisma }             from '@prisma/client'
+import { buildStudentSearchFilter } from '@/lib/search'
 import { hashPassword } from '@/lib/auth/password'
 import type {
   ListStudentsInput,
@@ -104,35 +106,32 @@ export async function listStudentsService(
   input: ListStudentsInput
 ): Promise<ListStudentsResult> {
 
-  const { page, limit, status, search } = input
+  const { page, limit, status, search, sportId, batchId } = input
   const skip = (page - 1) * limit
 
-  // Build where clause
-  const where: Record<string, unknown> = {}
+  // Build where clause. Phase 8.1 Batch 8c: sportId/batchId join through
+  // studentBatches -- restricted to isActive: true, so the filter reflects
+  // a student's CURRENT enrollment, not historical ones. Uses the shared
+  // buildStudentSearchFilter (src/lib/search.ts) instead of a hand-rolled
+  // OR clause -- one definition, shared with Fees/Payments/Receipts.
+  const conditions: Prisma.StudentWhereInput[] = []
 
   if (status) {
-    where.user = { status }
+    conditions.push({ user: { status } })
   }
 
   if (search) {
-    const searchFilter = {
-      OR: [
-        { fullName: { contains: search, mode: 'insensitive' } },
-        { user:     { username: { contains: search, mode: 'insensitive' } } },
-        { phone:    { contains: search } },
-      ],
-    }
-    // Merge search with existing user filter if present
-    if (status) {
-      where.AND = [
-        { user: { status } },
-        searchFilter,
-      ]
-      delete where.user
-    } else {
-      Object.assign(where, searchFilter)
-    }
+    conditions.push(buildStudentSearchFilter(search))
   }
+
+  if (sportId !== undefined || batchId !== undefined) {
+    const studentBatchWhere: Prisma.StudentBatchWhereInput = { isActive: true }
+    if (batchId !== undefined) studentBatchWhere.batchId = batchId
+    if (sportId !== undefined) studentBatchWhere.batch = { sportId }
+    conditions.push({ studentBatches: { some: studentBatchWhere } })
+  }
+
+  const where: Prisma.StudentWhereInput = conditions.length > 0 ? { AND: conditions } : {}
 
   const select = {
     id:          true,

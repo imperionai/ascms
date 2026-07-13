@@ -133,6 +133,8 @@ export interface ListStudentsParams {
   limit?: number;
   status?: StudentStatus;
   search?: string;
+  sportId?: number;
+  batchId?: number;
 }
 
 export interface StudentUpdateInput {
