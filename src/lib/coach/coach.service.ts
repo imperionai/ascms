@@ -5,10 +5,12 @@
 // logger.admin() used for all coach management audit events.
 // Services return raw Prisma types — route handlers handle serialization.
 
-import { Prisma } from '@prisma/client'
+
 import { prisma } from '@/lib/prisma'
 import { logger } from '@/lib/logger'
-import { AppError, Errors } from '@/lib/errors'
+import { AppError, Errors }  from '@/lib/errors'
+import { Prisma }             from '@prisma/client'
+import { buildCoachSearchFilter } from '@/lib/search'
 import { hashPassword } from '@/lib/auth/password'
 import type {
   ListCoachesInput,
@@ -109,33 +111,34 @@ export async function listCoachesService(
   input: ListCoachesInput
 ): Promise<ListCoachesResult> {
 
-  const { page, limit, status, search } = input
+  const { page, limit, status, search, sportId, batchId } = input
   const skip = (page - 1) * limit
 
-  const where: Record<string, unknown> = {}
+  // Build where clause. Phase 8.1 Batch 8c: sportId/batchId join through
+  // Coach's DIRECT batches relation (a Coach owns Batches, unlike
+  // Students/Fees/Payments/Receipts which reach batches via StudentBatch)
+  // -- restricted to isActive: true, so the filter reflects a coach's
+  // CURRENT assignments, not historical ones. Uses the shared
+  // buildCoachSearchFilter (src/lib/search.ts) instead of a hand-rolled
+  // OR clause.
+  const conditions: Prisma.CoachWhereInput[] = []
 
   if (status) {
-    where.user = { status }
+    conditions.push({ user: { status } })
   }
 
   if (search) {
-    const searchFilter = {
-      OR: [
-        { fullName: { contains: search, mode: 'insensitive' } },
-        { phone:    { contains: search } },
-        { user:     { username: { contains: search, mode: 'insensitive' } } },
-      ],
-    }
-    if (status) {
-      where.AND = [
-        { user: { status } },
-        searchFilter,
-      ]
-      delete where.user
-    } else {
-      Object.assign(where, searchFilter)
-    }
+    conditions.push(buildCoachSearchFilter(search))
   }
+
+  if (sportId !== undefined || batchId !== undefined) {
+    const batchWhere: Prisma.BatchWhereInput = { isActive: true }
+    if (batchId !== undefined) batchWhere.id = batchId
+    if (sportId !== undefined) batchWhere.sportId = sportId
+    conditions.push({ batches: { some: batchWhere } })
+  }
+
+  const where: Prisma.CoachWhereInput = conditions.length > 0 ? { AND: conditions } : {}
 
   const [coaches, total] = await prisma.$transaction([
     prisma.coach.findMany({

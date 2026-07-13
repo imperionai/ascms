@@ -147,4 +147,6 @@ export interface ListCoachesParams {
   limit?: number;
   status?: CoachStatus;
   search?: string;
+  sportId?: number;
+  batchId?: number;
 }
