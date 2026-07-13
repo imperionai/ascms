@@ -51,6 +51,9 @@ export interface StudentReportParams {
   type?: StudentReportType;
   from?: string; // only meaningful when type === 'new_registrations'
   to?: string;
+  search?: string;
+  sportId?: number;
+  batchId?: number;
 }
 
 /**

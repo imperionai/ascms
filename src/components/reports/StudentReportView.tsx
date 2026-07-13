@@ -1,15 +1,26 @@
 // src/components/reports/StudentReportView.tsx
 //
-// Single owner of useStudentReport() for the Student Report page. Holds
-// type/from/to state, composes StudentReportFilters + a students table +
-// ExportButton, and handles loading/error/retry.
+// Single owner of useStudentReport() for the Student Report page. `type`/
+// `from`/`to` remain local state (report-specific, not part of the shared
+// foundation); search/sportId/batchId now come from useAdminListFilters
+// (Phase 8.1 Batch 8c). Reset clears both — the shared filters via
+// resetFilters() AND type/from/to back to their defaults, since Reset
+// Filters should restore the whole filter bar to its initial state, not
+// just the AdminFilterBar-owned portion.
 //
-// Filter state is local React state.
+// No pagination exists on this report (confirmed against
+// report.service.ts — getStudentReport has no skip/take, total =
+// students.length) — useAdminListFilters' page/setPage are simply unused
+// here.
+//
+// CSV export intentionally does NOT include search/sportId/batchId — only
+// type/from/to, unchanged from before this batch. Extending export would
+// touch exportReportCsv, which also serves Financial/Batch/Payment/Receipt
+// exports, explicitly out of scope for this batch.
 //
 // Phase 8.1 Batch 8a: the old separate Batch/Sport columns are merged
 // into one "Sport / Batch" column listing EVERY active enrollment for a
-// student, not just the first — a multi-sport student now shows all of
-// their sports stacked in one cell rather than only one, silently.
+// student, not just the first.
 
 'use client';
 
@@ -26,6 +37,7 @@ import {
   TableCell,
 } from '@/components/ui/table';
 import { useStudentReport } from '@/hooks/useStudentReport';
+import { useAdminListFilters } from '@/hooks/useAdminListFilters';
 import { StudentReportFilters } from './StudentReportFilters';
 import { ExportButton } from './ExportButton';
 import { formatCurrency } from '@/frontend/utils/currency';
@@ -58,7 +70,22 @@ export function StudentReportView() {
   const [from, setFrom] = useState<string | undefined>(undefined);
   const [to, setTo] = useState<string | undefined>(undefined);
 
-  const params = { type, from, to };
+  const {
+    filters,
+    onSearchChange,
+    onSportChange,
+    onBatchChange,
+    resetFilters,
+  } = useAdminListFilters();
+
+  const params = {
+    type,
+    from,
+    to,
+    search: filters.search || undefined,
+    sportId: filters.sportId,
+    batchId: filters.batchId,
+  };
   const { data, isPending, isError, error, refetch, isFetching } = useStudentReport(params);
 
   // pendingFees is only ever non-null for type === 'pending_fees' (see
@@ -71,6 +98,13 @@ export function StudentReportView() {
     setType(next);
     setFrom(undefined);
     setTo(undefined);
+  }
+
+  function handleReset() {
+    setType(DEFAULT_TYPE);
+    setFrom(undefined);
+    setTo(undefined);
+    resetFilters();
   }
 
   if (isError) {
@@ -98,15 +132,26 @@ export function StudentReportView() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <StudentReportFilters
-          type={type}
-          from={from}
-          to={to}
-          onTypeChange={handleTypeChange}
-          onFromChange={setFrom}
-          onToChange={setTo}
-        />
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
+          <StudentReportFilters
+            type={type}
+            from={from}
+            to={to}
+            search={filters.search}
+            sportId={filters.sportId}
+            batchId={filters.batchId}
+            onTypeChange={handleTypeChange}
+            onFromChange={setFrom}
+            onToChange={setTo}
+            onSearchChange={onSearchChange}
+            onSportChange={onSportChange}
+            onBatchChange={onBatchChange}
+          />
+          <Button type="button" variant="outline" size="sm" onClick={handleReset}>
+            Reset Filters
+          </Button>
+        </div>
         <ExportButton params={{ report: 'students', type, from, to }} />
       </div>
 

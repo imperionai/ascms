@@ -36,6 +36,21 @@ export const studentReportSchema = dateRangeSchema.extend({
   type: z.enum(['active', 'inactive', 'new_registrations', 'pending_fees'], {
     error: 'type must be active, inactive, new_registrations, or pending_fees',
   }).default('active'),
+  search: z
+    .string()
+    .max(100, 'Search term must not exceed 100 characters')
+    .trim()
+    .optional(),
+  sportId: z.coerce
+    .number()
+    .int()
+    .positive('Sport ID must be a positive integer')
+    .optional(),
+  batchId: z.coerce
+    .number()
+    .int()
+    .positive('Batch ID must be a positive integer')
+    .optional(),
 })
 
 export type StudentReportInput = z.infer<typeof studentReportSchema>

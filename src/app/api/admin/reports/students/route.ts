@@ -19,9 +19,12 @@ export async function GET(request: NextRequest) {
   try {
     const { searchParams } = request.nextUrl
     const query = {
-      type: searchParams.get('type') ?? undefined,
-      from: searchParams.get('from') ?? undefined,
-      to:   searchParams.get('to')   ?? undefined,
+      type:    searchParams.get('type')    ?? undefined,
+      from:    searchParams.get('from')    ?? undefined,
+      to:      searchParams.get('to')      ?? undefined,
+      search:  searchParams.get('search')  ?? undefined,
+      sportId: searchParams.get('sportId') ?? undefined,
+      batchId: searchParams.get('batchId') ?? undefined,
     }
 
     const parsed = studentReportSchema.safeParse(query)

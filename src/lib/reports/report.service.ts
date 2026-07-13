@@ -25,6 +25,7 @@
 // is filtered to isActive: true.
 
 import { Prisma, PaymentStatus, PaymentMethod, FeeStatus } from '@prisma/client'
+import { buildStudentSearchFilter } from '@/lib/search'
 import { prisma }           from '@/lib/prisma'
 import { logger }           from '@/lib/logger'
 import { Errors }           from '@/lib/errors'
@@ -735,7 +736,7 @@ export async function getStudentReport(
   input: StudentReportInput
 ): Promise<StudentReport> {
 
-  const { type, from, to } = input
+  const { type, from, to, search, sportId, batchId } = input
 
   const activeBatchesSelect = {
     where:  { isActive: true },
@@ -749,12 +750,31 @@ export async function getStudentReport(
     },
   }
 
+  // Phase 8.1 Batch 8c: shared sportId/batchId narrowing used by the
+  // active/inactive/new_registrations branches below — joins through
+  // studentBatches, restricted to isActive: true, so the filter reflects
+  // a student's CURRENT enrollment, consistent with activeBatchesSelect
+  // only displaying active enrollments. Returns null when neither is
+  // supplied, so callers can skip adding a condition entirely.
+  function sportOrBatchFilter(): Prisma.StudentWhereInput | null {
+    if (sportId === undefined && batchId === undefined) return null
+    const studentBatchWhere: Prisma.StudentBatchWhereInput = { isActive: true }
+    if (batchId !== undefined) studentBatchWhere.batchId = batchId
+    if (sportId !== undefined) studentBatchWhere.batch = { sportId }
+    return { studentBatches: { some: studentBatchWhere } }
+  }
+
   let students: StudentReportRow[] = []
 
   if (type === 'active' || type === 'inactive') {
     const status = type === 'active' ? 'ACTIVE' : 'INACTIVE'
+    const conditions: Prisma.StudentWhereInput[] = [{ user: { status } }]
+    if (search) conditions.push(buildStudentSearchFilter(search))
+    const sportBatchCond = sportOrBatchFilter()
+    if (sportBatchCond) conditions.push(sportBatchCond)
+
     const raw = await prisma.student.findMany({
-      where: { user: { status } },
+      where: { AND: conditions },
       select: {
         id:          true,
         fullName:    true,
@@ -781,8 +801,13 @@ export async function getStudentReport(
 
   } else if (type === 'new_registrations') {
     const { gte, lte } = toDateRange(from, to)
+    const conditions: Prisma.StudentWhereInput[] = [{ joiningDate: { gte, lte } }]
+    if (search) conditions.push(buildStudentSearchFilter(search))
+    const sportBatchCond = sportOrBatchFilter()
+    if (sportBatchCond) conditions.push(sportBatchCond)
+
     const raw = await prisma.student.findMany({
-      where: { joiningDate: { gte, lte } },
+      where: { AND: conditions },
       select: {
         id:          true,
         fullName:    true,
@@ -808,15 +833,31 @@ export async function getStudentReport(
     }))
 
   } else if (type === 'pending_fees') {
+    // Phase 8.1 Batch 8c: sport/batch narrowing applies to the SAME
+    // enrollment that has the pending fee — combined into one `some`
+    // block below, not two independent conditions that could describe
+    // different enrollments for a multi-sport student. isActive is only
+    // enforced when a sport/batch filter is actually supplied, preserving
+    // the existing default behavior (a pending fee from a now-inactive
+    // enrollment still surfaces the student when no sport/batch filter
+    // is applied).
+    const studentBatchSome: Prisma.StudentBatchWhereInput = {
+      feeRecords: { some: { status: FeeStatus.PENDING } },
+    }
+    if (sportId !== undefined || batchId !== undefined) {
+      studentBatchSome.isActive = true
+      if (batchId !== undefined) studentBatchSome.batchId = batchId
+      if (sportId !== undefined) studentBatchSome.batch = { sportId }
+    }
+
+    const conditions: Prisma.StudentWhereInput[] = [
+      { user: { status: 'ACTIVE' } },
+      { studentBatches: { some: studentBatchSome } },
+    ]
+    if (search) conditions.push(buildStudentSearchFilter(search))
+
     const raw = await prisma.student.findMany({
-      where: {
-        user: { status: 'ACTIVE' },
-        studentBatches: {
-          some: {
-            feeRecords: { some: { status: FeeStatus.PENDING } },
-          },
-        },
-      },
+      where: { AND: conditions },
       select: {
         id:          true,
         fullName:    true,
