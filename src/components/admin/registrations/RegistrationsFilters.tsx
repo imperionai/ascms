@@ -1,45 +1,62 @@
 // src/components/admin/registrations/RegistrationsFilters.tsx
 //
-// Status filter only — no search input, unlike SportsFilters. Confirmed
-// listRegistrationsSchema (src/lib/validators/registration.ts) only
-// accepts page/limit/status, no search param.
+// Thin wrapper over the shared AdminFilterBar (Phase 8.1 Batch 8c) --
+// supplies only what's genuinely Registration-specific:
+// RegistrationStatus's options and the search placeholder. Search/Sport/
+// Batch/Status controls themselves live in AdminFilterBar, not
+// duplicated here. Previously this component had Status only -- Search,
+// Sport, and Batch are new capabilities added in this batch.
 
-'use client'
+'use client';
 
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import type { RegistrationStatus } from '@/frontend/types/registration'
+import { AdminFilterBar, type AdminFilterBarStatusOption } from '@/components/admin/shared/AdminFilterBar';
+import type { RegistrationStatus } from '@/frontend/types/registration';
 
-/** Sentinel for "no status filter" -- Select can't carry an undefined value. */
-const ALL_STATUSES = 'ALL' as const
+const STATUS_OPTIONS: AdminFilterBarStatusOption<RegistrationStatus>[] = [
+  { value: 'PENDING', label: 'Pending' },
+  { value: 'APPROVED', label: 'Approved' },
+  { value: 'REJECTED', label: 'Rejected' },
+];
 
 interface RegistrationsFiltersProps {
-  status: RegistrationStatus | undefined
-  onStatusChange: (status: RegistrationStatus | undefined) => void
+  search: string;
+  sportId: number | undefined;
+  batchId: number | undefined;
+  status: RegistrationStatus | undefined;
+  isFiltered: boolean;
+  onSearchChange: (value: string) => void;
+  onSportChange: (sportId: number | undefined) => void;
+  onBatchChange: (batchId: number | undefined) => void;
+  onStatusChange: (status: RegistrationStatus | undefined) => void;
+  onReset: () => void;
 }
 
-export function RegistrationsFilters({ status, onStatusChange }: RegistrationsFiltersProps) {
+export function RegistrationsFilters({
+  search,
+  sportId,
+  batchId,
+  status,
+  isFiltered,
+  onSearchChange,
+  onSportChange,
+  onBatchChange,
+  onStatusChange,
+  onReset,
+}: RegistrationsFiltersProps) {
   return (
-    <Select
-      value={status ?? ALL_STATUSES}
-      onValueChange={(value) =>
-        onStatusChange(value === ALL_STATUSES ? undefined : (value as RegistrationStatus))
-      }
-    >
-      <SelectTrigger className="sm:w-48" aria-label="Filter by status">
-        <SelectValue placeholder="All statuses" />
-      </SelectTrigger>
-      <SelectContent>
-        <SelectItem value={ALL_STATUSES}>All statuses</SelectItem>
-        <SelectItem value="PENDING">Pending</SelectItem>
-        <SelectItem value="APPROVED">Approved</SelectItem>
-        <SelectItem value="REJECTED">Rejected</SelectItem>
-      </SelectContent>
-    </Select>
-  )
+    <AdminFilterBar<RegistrationStatus>
+      search={search}
+      onSearchChange={onSearchChange}
+      searchPlaceholder="Search by name or username…"
+      sportId={sportId}
+      onSportChange={onSportChange}
+      batchId={batchId}
+      onBatchChange={onBatchChange}
+      status={status}
+      onStatusChange={onStatusChange}
+      statusOptions={STATUS_OPTIONS}
+      onReset={onReset}
+      isFiltered={isFiltered}
+    />
+  );
 }

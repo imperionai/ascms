@@ -131,6 +131,21 @@ export const listRegistrationsSchema = paginationSchema.extend({
   status: z
     .enum(['PENDING', 'APPROVED', 'REJECTED'])
     .optional(),
+  search: z
+    .string()
+    .max(100, 'Search term must not exceed 100 characters')
+    .trim()
+    .optional(),
+  sportId: z.coerce
+    .number()
+    .int()
+    .positive('Sport ID must be a positive integer')
+    .optional(),
+  batchId: z.coerce
+    .number()
+    .int()
+    .positive('Batch ID must be a positive integer')
+    .optional(),
 })
 
 export type ListRegistrationsInput = z.infer<typeof listRegistrationsSchema>

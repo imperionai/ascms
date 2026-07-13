@@ -111,6 +111,9 @@ export interface ListRegistrationsParams {
   page?: number;
   limit?: number;
   status?: RegistrationStatus;
+  search?: string;
+  sportId?: number;
+  batchId?: number;
 }
 
 // -- Approve ----------------------------------------------------------------

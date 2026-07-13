@@ -12,6 +12,8 @@
 // to reject the whole registration.
 
 import { prisma } from '@/lib/prisma'
+import { Prisma } from '@prisma/client'
+import { buildRegistrationSearchFilter } from '@/lib/search'
 import { logger } from '@/lib/logger'
 import { hashPassword } from '@/lib/auth/password'
 import type {

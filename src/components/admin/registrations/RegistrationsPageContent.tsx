@@ -1,37 +1,44 @@
 // src/components/admin/registrations/RegistrationsPageContent.tsx
+//
+// Single owner of useRegistrations() for the registrations list page.
+// Filter state now lives in the shared useAdminListFilters hook
+// (Phase 8.1 Batch 8c) -- this component only feeds useRegistrations()
+// with the resulting filters and renders RegistrationsFilters/
+// RegistrationsTable/RegistrationsPagination.
 
 'use client'
 
-import { useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useRegistrations } from '@/hooks/useRegistrations'
+import { useAdminListFilters } from '@/hooks/useAdminListFilters'
 import { RegistrationsFilters } from './RegistrationsFilters'
 import { RegistrationsTable } from './RegistrationsTable'
 import { RegistrationsPagination } from './RegistrationsPagination'
 import type { RegistrationStatus } from '@/frontend/types/registration'
 
-// Mirrors paginationSchema in src/lib/validators/common.ts exactly
-// (page default 1, limit default 20) -- same convention as SportsPageContent.
-const DEFAULT_PAGE = 1
 const DEFAULT_LIMIT = 20
 
 export function RegistrationsPageContent() {
-  const [page, setPage] = useState(DEFAULT_PAGE)
-  const [status, setStatus] = useState<RegistrationStatus | undefined>(undefined)
+  const {
+    filters,
+    isFiltered,
+    setPage,
+    onSearchChange,
+    onSportChange,
+    onBatchChange,
+    onStatusChange,
+    resetFilters,
+  } = useAdminListFilters<RegistrationStatus>()
 
   const { data, isPending, isError, error, refetch, isFetching } = useRegistrations({
-    page,
+    page: filters.page,
     limit: DEFAULT_LIMIT,
-    status,
+    search: filters.search || undefined,
+    sportId: filters.sportId,
+    batchId: filters.batchId,
+    status: filters.status,
   })
-
-  function handleStatusChange(value: RegistrationStatus | undefined) {
-    setStatus(value)
-    setPage(DEFAULT_PAGE)
-  }
-
-  const isFiltered = status !== undefined
 
   if (isError) {
     return (
@@ -59,7 +66,18 @@ export function RegistrationsPageContent() {
   return (
     <div className="space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <RegistrationsFilters status={status} onStatusChange={handleStatusChange} />
+        <RegistrationsFilters
+          search={filters.search}
+          sportId={filters.sportId}
+          batchId={filters.batchId}
+          status={filters.status}
+          isFiltered={isFiltered}
+          onSearchChange={onSearchChange}
+          onSportChange={onSportChange}
+          onBatchChange={onBatchChange}
+          onStatusChange={onStatusChange}
+          onReset={resetFilters}
+        />
       </div>
 
       <div className="rounded-lg border border-border bg-card">
