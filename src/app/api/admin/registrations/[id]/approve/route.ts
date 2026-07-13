@@ -76,6 +76,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         userId:                result.userId,
         studentId:             result.studentId,
         username:              result.username,
+        feeRecordsCreated:     result.feeRecordsCreated,
       },
       'Registration approved successfully'
     )

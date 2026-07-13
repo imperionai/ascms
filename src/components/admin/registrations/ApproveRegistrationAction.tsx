@@ -145,8 +145,12 @@ export function ApproveRegistrationAction({
     mutation.mutate(
       { id: registrationId, input },
       {
-        onSuccess: () => {
-          toast.success('Registration approved.')
+        onSuccess: (result) => {
+          toast.success(
+            result.feeRecordsCreated > 0
+              ? `Registration approved. ${result.feeRecordsCreated} joining-month fee record${result.feeRecordsCreated === 1 ? '' : 's'} created.`
+              : 'Registration approved.'
+          )
           setOpen(false)
         },
         onError: (err) => {

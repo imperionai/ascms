@@ -481,10 +481,20 @@ export async function getCoachStudentsService(
     throw Errors.NOT_FOUND('Coach')
   }
 
-  // 2. Fetch active StudentBatches across coach's active batches
+  // 2. Fetch active StudentBatches across coach's active batches, for
+  //    students who are also globally ACTIVE. Phase 8.1: whole-student
+  //    deactivation deliberately does NOT touch StudentBatch (see
+  //    updateStudentStatusService's own comment) — so without this
+  //    student.user.status check, a globally-deactivated student would
+  //    still appear in their coach's roster since their StudentBatch rows
+  //    remain isActive: true. This is the minimal read-side fix; no write
+  //    path changes, no StudentBatch/currentCount behavior affected.
   const studentBatches = await prisma.studentBatch.findMany({
     where: {
       isActive: true,
+      student: {
+        user: { status: 'ACTIVE' },
+      },
       batch: {
         coachId:  coach.id,
         isActive: true,

@@ -190,6 +190,55 @@ export function computeFeeBalance(
   return { totalPaid, remainingBalance }
 }
 
+// ── computeFeeDueDate ────────────────────────────────────────────────────────
+// Last day of the given fee month at 23:59:59.999 UTC. Single source of
+// truth for due-date calculation — shared by generateFeesService and
+// approveRegistrationService's joining-month fee creation, so both paths
+// always agree on what "due date" means for a given month/year.
+
+export function computeFeeDueDate(month: number, year: number): Date {
+  // new Date(Date.UTC(year, month, 0)) → day 0 of next month = last day of the fee month
+  return new Date(Date.UTC(year, month, 0, 23, 59, 59, 999))
+}
+
+// ── buildFeeRecordCreateData ───────────────────────────────────────────────────
+// Single source of truth for a new FeeRecord's shape: amount snapshotted
+// from the batch's monthlyFee, dueDate via computeFeeDueDate, status always
+// PENDING. Used by generateFeesService (bulk, via createMany) and
+// approveRegistrationService (one per StudentBatch, inside its own
+// transaction) — both call sites end up with an identical FeeRecord shape
+// for a given (studentBatchId, monthlyFee, month, year); there is exactly
+// one place that decides what a "new fee" looks like.
+//
+// Returns a plain data shape rather than a specific Prisma-generated type,
+// so it structurally satisfies both createMany's array input and a single
+// create's data input without either caller needing a cast.
+
+export interface FeeRecordCreateData {
+  studentBatchId: number
+  month:          number
+  year:           number
+  amount:         Prisma.Decimal
+  dueDate:        Date
+  status:         FeeStatus
+}
+
+export function buildFeeRecordCreateData(
+  studentBatchId: number,
+  monthlyFee:      Prisma.Decimal,
+  month:           number,
+  year:            number
+): FeeRecordCreateData {
+  return {
+    studentBatchId,
+    month,
+    year,
+    amount:  monthlyFee,
+    dueDate: computeFeeDueDate(month, year),
+    status:  FeeStatus.PENDING,
+  }
+}
+
 // ── translateStatusFilter ────────────────────────────────────────────────────────
 // Translates the API-level status filter into a Prisma-compatible where clause.
 // OVERDUE cannot be filtered via a direct DB column — it maps to PENDING + dueDate < now.
@@ -297,10 +346,6 @@ export async function generateFeesService(
 
   const { month, year } = input
 
-  // Last day of the fee month at 23:59:59.999 UTC
-  // new Date(year, month, 0) → day 0 of next month = last day of fee month
-  const dueDate = new Date(Date.UTC(year, month, 0, 23, 59, 59, 999))
-
   // 1. Fetch every active StudentBatch belonging to an active student and an
   //    active batch — each row is independently billable.
   const eligibleBatches = await prisma.studentBatch.findMany({
@@ -347,22 +392,19 @@ export async function generateFeesService(
     existingRecords.map((r) => r.studentBatchId)
   )
 
-  // 3. Build create payloads for enrollments without an existing record
-  const toCreate: Prisma.FeeRecordCreateManyInput[] = []
+  // 3. Build create payloads for enrollments without an existing record —
+  //    buildFeeRecordCreateData is the single source of truth for a new
+  //    FeeRecord's shape, shared with approveRegistrationService.
+  const toCreate: FeeRecordCreateData[] = []
 
   for (const studentBatch of eligibleBatches) {
     if (existingStudentBatchIds.has(studentBatch.id)) {
       continue
     }
 
-    toCreate.push({
-      studentBatchId: studentBatch.id,
-      month,
-      year,
-      amount:  studentBatch.batch.monthlyFee,
-      dueDate,
-      status:  FeeStatus.PENDING,
-    })
+    toCreate.push(
+      buildFeeRecordCreateData(studentBatch.id, studentBatch.batch.monthlyFee, month, year)
+    )
   }
 
   const skipped   = total - toCreate.length

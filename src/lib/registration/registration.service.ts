@@ -14,6 +14,7 @@
 import { prisma } from '@/lib/prisma'
 import { Prisma } from '@prisma/client'
 import { buildRegistrationSearchFilter } from '@/lib/search'
+import { buildFeeRecordCreateData } from '@/lib/fee/fee.service'
 import { logger } from '@/lib/logger'
 import { hashPassword } from '@/lib/auth/password'
 import type {
@@ -38,6 +39,7 @@ export interface ApproveRegistrationResult {
   userId: number
   studentId: number
   username: string
+  feeRecordsCreated: number
 }
 
 export interface BatchSelectionInput {
@@ -349,7 +351,11 @@ export async function approveRegistrationService(
   // 6. Revalidate every (sportId, batchId) pair — batch exists, belongs to
   //    the claimed sport, batch active, sport active, capacity available.
   //    ALL pairs are checked before any write — nothing is approved partially.
+  // Phase 8.1 Task 2: monthlyFee is captured here (validatedBatches) so the
+  // joining-month FeeRecord created in the transaction below doesn't need
+  // a second query per batch.
   const unavailableBatches: UnavailableBatchInfo[] = []
+  const validatedBatches: { batchId: number; monthlyFee: Prisma.Decimal }[] = []
 
   for (const pair of pairsToValidate) {
     const batch = await prisma.batch.findUnique({
@@ -361,6 +367,7 @@ export async function approveRegistrationService(
         isActive: true,
         maxCapacity: true,
         currentCount: true,
+        monthlyFee: true,
         sport: { select: { name: true, isActive: true } },
       },
     })
@@ -419,6 +426,8 @@ export async function approveRegistrationService(
       })
       continue
     }
+
+    validatedBatches.push({ batchId: batch.id, monthlyFee: batch.monthlyFee })
   }
 
   if (unavailableBatches.length > 0) {
@@ -459,20 +468,43 @@ export async function approveRegistrationService(
       select: { id: true },
     })
 
-    // 8c. Create one StudentBatch per resolved batch selection, and
-    //     increment each batch's currentCount
-    for (const pair of pairsToValidate) {
-      await tx.studentBatch.create({
+    // 8c. Create one StudentBatch per resolved batch selection, increment
+    //     each batch's currentCount, and create one joining-month FeeRecord
+    //     per StudentBatch — Phase 8.1 Task 2: no manual Generate Fees
+    //     required for the joining month, for single- or multi-sport
+    //     registrations alike. buildFeeRecordCreateData (fee.service.ts)
+    //     is the same single source of truth generateFeesService uses for
+    //     amount/dueDate/status — not a parallel implementation.
+    const now = new Date()
+    const joiningMonth = now.getMonth() + 1
+    const joiningYear  = now.getFullYear()
+
+    let feeRecordsCreated = 0
+
+    for (const validated of validatedBatches) {
+      const studentBatch = await tx.studentBatch.create({
         data: {
           studentId: newStudent.id,
-          batchId: pair.batchId,
+          batchId: validated.batchId,
         },
+        select: { id: true },
       })
 
       await tx.batch.update({
-        where: { id: pair.batchId },
+        where: { id: validated.batchId },
         data: { currentCount: { increment: 1 } },
       })
+
+      await tx.feeRecord.create({
+        data: buildFeeRecordCreateData(
+          studentBatch.id,
+          validated.monthlyFee,
+          joiningMonth,
+          joiningYear
+        ),
+      })
+
+      feeRecordsCreated += 1
     }
 
     // 8d. Mark registration request APPROVED
@@ -485,7 +517,7 @@ export async function approveRegistrationService(
       },
     })
 
-    return { newUser, newStudent }
+    return { newUser, newStudent, feeRecordsCreated }
   })
 
   // 9. Audit log — failure must never break approval
@@ -495,6 +527,7 @@ export async function approveRegistrationService(
     studentId: txResult.newStudent.id,
     username: request.username,
     batchSelections: pairsToValidate,
+    feeRecordsCreated: txResult.feeRecordsCreated,
   }, adminUserId)
 
   return {
@@ -502,6 +535,7 @@ export async function approveRegistrationService(
     userId: txResult.newUser.id,
     studentId: txResult.newStudent.id,
     username: request.username,
+    feeRecordsCreated: txResult.feeRecordsCreated,
   }
 }
 

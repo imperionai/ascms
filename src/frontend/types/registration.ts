@@ -137,6 +137,7 @@ export interface ApproveRegistrationResult {
   userId: number;
   studentId: number;
   username: string;
+  feeRecordsCreated: number;
 }
 
 /**
