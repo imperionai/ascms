@@ -5,19 +5,20 @@
 // and always returns the fixed 3-month window. Handles loading/error/
 // retry -- same structure as CoachStudentsPageContent.
 //
-// onPayClick is a no-op placeholder in this batch -- Batch 5 (Razorpay
-// actions) replaces it with the real create-order -> checkout -> verify
-// flow, wired via useCreatePaymentOrder/useVerifyPayment.
+// onPayClick is wired to usePayFee(), which orchestrates the full
+// create-order -> Razorpay checkout -> verify flow (see usePayFee.ts).
 
 'use client';
 
 import { RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useMyFees } from '@/hooks/useMyFees';
+import { usePayFee } from '@/hooks/usePayFee';
 import { StudentFeesTable } from './StudentFeesTable';
 
 export function StudentFeesPageContent() {
   const { data, isPending, isError, error, refetch, isFetching } = useMyFees();
+  const { payFee, payingFeeId } = usePayFee();
 
   // ── Error state ──────────────────────────────────────────────────────
   if (isError) {
@@ -49,9 +50,8 @@ export function StudentFeesPageContent() {
       <StudentFeesTable
         fees={data?.fees ?? []}
         isLoading={isPending}
-        // TODO(Batch 5): replace with the real Razorpay create-order ->
-        // checkout -> verify flow via useCreatePaymentOrder/useVerifyPayment.
-        onPayClick={() => {}}
+        onPayClick={payFee}
+        payingFeeId={payingFeeId}
       />
     </div>
   );

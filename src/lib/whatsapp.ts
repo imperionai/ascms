@@ -59,10 +59,16 @@ export async function sendReceiptWhatsApp(
       }
     )
 
-    return {
-      success: true,
-      messageId: response.data.messages?.[0]?.id,
+    const messageId = response.data.messages?.[0]?.id
+
+    if (!messageId) {
+      return {
+        success: false,
+        error: 'WhatsApp API accepted the request but did not confirm a message ID',
+      }
     }
+
+    return { success: true, messageId }
   } catch (error: unknown) {
     const message =
       axios.isAxiosError(error)
@@ -123,10 +129,16 @@ export async function sendReceiptDocument(
       }
     )
 
-    return {
-      success:   true,
-      messageId: response.data.messages?.[0]?.id,
+    const messageId = response.data.messages?.[0]?.id
+
+    if (!messageId) {
+      return {
+        success: false,
+        error: 'WhatsApp API accepted the request but did not confirm a message ID',
+      }
     }
+
+    return { success: true, messageId }
   } catch (error: unknown) {
     const message =
       axios.isAxiosError(error)
