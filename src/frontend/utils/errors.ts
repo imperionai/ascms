@@ -8,17 +8,16 @@ export interface ApiError {
 
 /**
  * Normalizes any thrown value into a consistent ApiError shape.
- * Matches the backend's handleApiError response format: { error: string, code?: string }
+ * Matches the backend's response format: { success: false, message: string, code?: string }
  */
 export function parseApiError(err: unknown): ApiError {
   if (axios.isAxiosError(err)) {
     const status = err.response?.status;
-    const data = err.response?.data as { error?: string; code?: string } | undefined;
+    const data = err.response?.data as { message?: string; code?: string } | undefined;
 
-    if (data?.error) {
-      return { message: data.error, code: data.code, status };
+    if (data?.message) {
+      return { message: data.message, code: data.code, status };
     }
-
     // Network-level errors (no response received)
     if (!err.response) {
       return {
