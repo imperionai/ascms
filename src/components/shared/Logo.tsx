@@ -1,5 +1,5 @@
 // src/components/shared/Logo.tsx
-// ASC logo component — used across all portals
+// Arjuna Badminton Club logo component — used across all portals
 
 import Image from 'next/image'
 
@@ -9,11 +9,11 @@ interface LogoProps {
   className?: string
 }
 
-export default function Logo({ width = 120, height = 60, className }: LogoProps) {
+export default function Logo({ width = 160, height = 100, className }: LogoProps) {
   return (
     <Image
-      src="/logo/asc_logo.png"
-      alt="Arjuna Sports Club"
+      src="/logo/abc_logo.jpg"
+      alt="Arjuna Badminton Club"
       width={width}
       height={height}
       className={className}

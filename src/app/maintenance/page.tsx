@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import Logo from '@/components/shared/Logo';
 
 export const metadata: Metadata = {
   title: 'Under Maintenance',
@@ -7,9 +8,7 @@ export const metadata: Metadata = {
 export default function MaintenancePage() {
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-background px-6 text-center">
-      <div className="flex h-20 w-20 items-center justify-center rounded-2xl bg-primary">
-        <span className="text-3xl font-black text-primary-foreground">ASC</span>
-      </div>
+      <Logo width={120} height={78} className="h-auto w-28" />
 
       <div className="mt-8 space-y-3">
         <h1 className="text-2xl font-bold text-foreground">

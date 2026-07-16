@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { LoginForm } from '@/components/auth/LoginForm';
+import Logo from '@/components/shared/Logo';
 
 export const metadata: Metadata = {
   title: 'Sign in',
@@ -9,7 +10,7 @@ export default function LoginPage() {
   return (
     <div className="flex min-h-screen">
       {/* ------------------------------------------------------------------ */}
-      {/* Left panel — ASC branding (hidden on mobile) */}
+      {/* Left panel — club branding (hidden on mobile) */}
       {/* ------------------------------------------------------------------ */}
       <div className="relative hidden flex-col items-center justify-center bg-primary p-12 md:flex md:w-1/2 lg:w-2/5">
         {/* Subtle geometric pattern overlay */}
@@ -23,9 +24,9 @@ export default function LoginPage() {
         />
 
         <div className="relative z-10 flex flex-col items-center gap-8 text-center">
-          {/* ASC Monogram */}
-          <div className="flex h-24 w-24 items-center justify-center rounded-2xl bg-white/15 ring-1 ring-white/25">
-            <span className="text-4xl font-black tracking-tight text-white">ASC</span>
+          {/* Club logo */}
+          <div className="flex items-center justify-center rounded-2xl bg-white p-4 shadow-lg">
+            <Logo width={140} height={90} className="h-auto w-32" />
           </div>
 
           {/* Club name */}
@@ -71,9 +72,7 @@ export default function LoginPage() {
       <div className="flex flex-1 flex-col items-center justify-center bg-background px-6 py-12 sm:px-10 lg:px-16">
         {/* Mobile: show logo above form */}
         <div className="mb-8 flex flex-col items-center gap-3 md:hidden">
-          <div className="flex h-14 w-14 items-center justify-center rounded-xl bg-primary">
-            <span className="text-xl font-black text-primary-foreground">ASC</span>
-          </div>
+          <Logo width={100} height={64} className="h-auto w-24" />
           <p className="text-base font-semibold text-foreground">Arjuna Sports Club</p>
         </div>
 

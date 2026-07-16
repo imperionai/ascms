@@ -1,10 +1,11 @@
-'use client';
+﻿'use client';
 
 import React, { useState } from 'react';
 import { Menu, X, LogOut, Bell } from 'lucide-react';
 import { useAuth } from '@/frontend/auth/context';
 import { Avatar } from '@/components/shared/Avatar';
 import { cn } from '@/frontend/utils/cn';
+import Logo from '@/components/shared/Logo';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -19,7 +20,7 @@ export interface NavItem {
 interface AppShellProps {
   /** Navigation items for the current portal's sidebar. */
   navItems: NavItem[];
-  /** Currently active href — used to highlight the active nav item. */
+  /** Currently active href â€” used to highlight the active nav item. */
   activeHref?: string;
   /** Portal name shown in the sidebar header (e.g. "Admin Portal"). */
   portalName: string;
@@ -39,7 +40,7 @@ interface AppShellProps {
  *   - Main content area
  *   - Footer with club branding
  *
- * Portal layouts pass their own navItems and portalName — no role logic
+ * Portal layouts pass their own navItems and portalName â€” no role logic
  * lives inside this component.
  */
 export function AppShell({ navItems, activeHref, portalName, children }: AppShellProps) {
@@ -50,9 +51,7 @@ export function AppShell({ navItems, activeHref, portalName, children }: AppShel
     <div className="flex h-full flex-col">
       {/* Sidebar header */}
       <div className="flex h-16 shrink-0 items-center gap-3 border-b border-border px-4">
-        <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary">
-          <span className="text-sm font-bold text-primary-foreground">ASC</span>
-        </div>
+        <Logo width={72} height={46} className="h-9 w-auto shrink-0" />
         <div className="min-w-0">
           <p className="truncate text-sm font-semibold text-foreground">Arjuna Sports Club</p>
           <p className="truncate text-xs text-muted-foreground">{portalName}</p>
@@ -66,6 +65,7 @@ export function AppShell({ navItems, activeHref, portalName, children }: AppShel
             const isActive = item.href === activeHref;
             return (
               <li key={item.href}>
+                
                 <a
                   href={item.href}
                   className={cn(
@@ -114,7 +114,7 @@ export function AppShell({ navItems, activeHref, portalName, children }: AppShel
   return (
     <div className="flex h-screen overflow-hidden bg-background">
       {/* ------------------------------------------------------------------ */}
-      {/* Desktop sidebar — always visible on lg+ */}
+      {/* Desktop sidebar â€” always visible on lg+ */}
       {/* ------------------------------------------------------------------ */}
       <aside
         className="hidden w-64 shrink-0 border-r border-border bg-card lg:flex lg:flex-col"
@@ -124,7 +124,7 @@ export function AppShell({ navItems, activeHref, portalName, children }: AppShel
       </aside>
 
       {/* ------------------------------------------------------------------ */}
-      {/* Mobile sidebar — slide-over drawer */}
+      {/* Mobile sidebar â€” slide-over drawer */}
       {/* ------------------------------------------------------------------ */}
       {sidebarOpen && (
         <>
@@ -158,7 +158,7 @@ export function AppShell({ navItems, activeHref, portalName, children }: AppShel
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Top header */}
         <header className="flex h-16 shrink-0 items-center gap-3 border-b border-border bg-card px-4 lg:px-6">
-          {/* Hamburger — mobile only */}
+          {/* Hamburger â€” mobile only */}
           <button
             className="rounded-md p-1.5 text-muted-foreground hover:bg-accent lg:hidden"
             onClick={() => setSidebarOpen(true)}
@@ -167,13 +167,13 @@ export function AppShell({ navItems, activeHref, portalName, children }: AppShel
             <Menu className="h-5 w-5" aria-hidden="true" />
           </button>
 
-          {/* Portal name — desktop */}
+          {/* Portal name â€” desktop */}
           <h1 className="hidden text-base font-semibold text-foreground lg:block">
             {portalName}
           </h1>
 
           <div className="flex flex-1 items-center justify-end gap-2">
-            {/* Notifications bell — placeholder for Phase 5.2+ */}
+            {/* Notifications bell â€” placeholder for Phase 5.2+ */}
             <button
               className="rounded-md p-1.5 text-muted-foreground hover:bg-accent"
               aria-label="Notifications"
@@ -195,7 +195,7 @@ export function AppShell({ navItems, activeHref, portalName, children }: AppShel
         {/* Footer */}
         <footer className="shrink-0 border-t border-border bg-card px-4 py-2 lg:px-6">
           <p className="text-center text-xs text-muted-foreground">
-            Arjuna Sports Club · Sports | Spirit | Life
+            Arjuna Sports Club Â· Sports | Spirit | Life
           </p>
         </footer>
       </div>

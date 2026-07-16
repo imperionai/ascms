@@ -1,5 +1,7 @@
 'use client';
 
+import Logo from '@/components/shared/Logo';
+
 export function PageLoader() {
   return (
     <div
@@ -8,10 +10,7 @@ export function PageLoader() {
       aria-label="Loading"
     >
       <div className="flex flex-col items-center gap-4">
-        {/* ASC monogram placeholder — replaced by actual logo asset */}
-        <div className="flex h-14 w-14 items-center justify-center rounded-xl bg-primary">
-          <span className="text-xl font-bold text-primary-foreground">ASC</span>
-        </div>
+        <Logo width={100} height={64} className="h-auto w-24" />
         <div className="flex items-center gap-1.5">
           <span className="h-2 w-2 animate-bounce rounded-full bg-primary [animation-delay:-0.3s]" />
           <span className="h-2 w-2 animate-bounce rounded-full bg-primary [animation-delay:-0.15s]" />
