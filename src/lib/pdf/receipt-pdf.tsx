@@ -356,7 +356,7 @@ export function ReceiptPdf({ data }: { data: ReceiptPdfData }) {
         <View style={styles.amountBox}>
           <Text style={styles.amountLabel}>Amount Paid</Text>
           <View style={styles.amountRight}>
-            <Text style={styles.amountValue}>₹ {data.amountPaid}</Text>
+            <Text style={styles.amountValue}> Rs. {data.amountPaid}</Text>
             <View style={styles.paidBadge}>
               <Text style={styles.paidText}>PAID</Text>
             </View>
