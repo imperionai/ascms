@@ -1,33 +1,40 @@
 // src/lib/whatsapp.ts
 // WhatsApp Cloud API client for sending receipt notifications.
-// sendReceiptWhatsApp — sends a pre-approved template text message (Phase 3.4)
-// sendReceiptDocument — sends the PDF receipt as a WhatsApp document (Phase 4.1B)
+// sendReceiptWhatsApp — sends the approved template message (primary,
+//   reliable path — exempt from the 24-hour customer-service window)
+// sendReceiptDocument — sends the PDF receipt as a WhatsApp document
+//   (Phase 4.1B) — best-effort only; restricted to the 24-hour window,
+//   so never relied on as the sole notification.
 
 import axios from 'axios'
 
 const WHATSAPP_BASE_URL = `https://graph.facebook.com/${process.env.WHATSAPP_API_VERSION}`
 
 // ── sendReceiptWhatsApp ─────────────────────────────────────────────────────────
-// Sends a pre-approved WhatsApp template text message with payment details.
-// Template name: ascms_payment_receipt (must be approved in Meta Business Manager).
-// pdfUrl is accepted for future use but not included in this message type.
+// Sends the approved WhatsApp template with payment details and a
+// "Visit website" button linking to the PDF receipt.
+// Template name: ascms_payment_receipt (Utility category, approved in
+// Meta Business Manager).
+// Body variables:  {{1}} studentName, {{2}} month, {{3}} year,
+//                   {{4}} receiptNumber, {{5}} amount
+// Button variable: {{1}} dynamic URL suffix appended to the template's
+//                   configured static base (https://.../receipts/) —
+//                   e.g. "2026/ASC-2026-000011.pdf", NOT the full URL.
 
 export interface WhatsAppReceiptPayload {
-  recipientPhone: string // Format: 91XXXXXXXXXX (country code + number, no +)
+  recipientPhone: string   // Format: 91XXXXXXXXXX (country code + number, no +)
   studentName: string
   receiptNumber: string
   amount: string
   month: string
   year: number
-  pdfUrl?: string
+  pdfUrlPath: string       // e.g. "2026/ASC-2026-000011.pdf" -- suffix only, not the full URL
 }
 
 export async function sendReceiptWhatsApp(
   payload: WhatsAppReceiptPayload
 ): Promise<{ success: boolean; messageId?: string; error?: string }> {
   try {
-    // WhatsApp template must be pre-approved in Meta Business Manager
-    // Template name: ascms_payment_receipt (to be submitted for approval)
     const response = await axios.post(
       `${WHATSAPP_BASE_URL}/${process.env.WHATSAPP_PHONE_NUMBER_ID}/messages`,
       {
@@ -43,9 +50,18 @@ export async function sendReceiptWhatsApp(
               type: 'body',
               parameters: [
                 { type: 'text', text: payload.studentName },
+                { type: 'text', text: payload.month },
+                { type: 'text', text: payload.year.toString() },
                 { type: 'text', text: payload.receiptNumber },
                 { type: 'text', text: payload.amount },
-                { type: 'text', text: `${payload.month} ${payload.year}` },
+              ],
+            },
+            {
+              type: 'button',
+              sub_type: 'url',
+              index: '0',
+              parameters: [
+                { type: 'text', text: payload.pdfUrlPath },
               ],
             },
           ],
@@ -81,7 +97,14 @@ export async function sendReceiptWhatsApp(
 
 // ── sendReceiptDocument ─────────────────────────────────────────────────────────
 // Sends the PDF receipt as a WhatsApp document message.
-// Uses type: 'document' — no template approval required within session window.
+// Uses type: 'document' — no template approval required, but ONLY
+// deliverable within Meta's 24-hour customer-service window (i.e. the
+// recipient must have messaged the business number within the last 24h).
+// Outside that window, Meta accepts the request and returns a valid
+// message ID, but never delivers it -- confirmed via manual testing.
+// For this reason this function is never the sole notification path;
+// sendReceiptWhatsApp (template) is always sent first as the reliable
+// channel, and this is attempted as a best-effort bonus.
 // link must be a publicly accessible HTTPS URL (Vercel Blob URLs qualify).
 // filename format: ABC-YYYY-000001_FeeReceipt.pdf
 

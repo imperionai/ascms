@@ -41,7 +41,7 @@ import { buildStudentSearchFilter } from '@/lib/search'
 import { generateReceiptNumber }  from '@/lib/receipt'
 import { generateReceiptPdf }     from '@/lib/pdf/pdf.service'
 import { uploadReceiptPdf }       from '@/lib/storage/blob'
-import { sendReceiptDocument }    from '@/lib/whatsapp'
+import { sendReceiptWhatsApp, sendReceiptDocument } from '@/lib/whatsapp'
 import type { ListReceiptsInput } from '@/lib/validators/receipt'
 
 // ── Types ───────────────────────────────────────────────────────────────────────
@@ -289,21 +289,29 @@ export async function createReceiptService(
       pdfUrl,
     })
 
-    // 6. Send PDF as WhatsApp document
-    //    Only attempted when pdfUrl is confirmed set.
-    //    Failure must never surface — PDF and receipt are already committed.
+    // 6. Send WhatsApp notifications.
+    //    (a) Approved template message -- reliable, exempt from the 24-hour
+    //        customer-service window. This is the authoritative signal for
+    //        whatsappSent -- confirmed via manual testing that document-type
+    //        sends silently fail outside that window while templates don't.
+    //    (b) PDF document -- best-effort only, restricted to the 24-hour
+    //        window. Never affects whatsappSent; failures are logged only.
+    //    Failure of either must never surface -- PDF and receipt are
+    //    already committed.
+    const pdfUrlPath = `${year}/${receiptNumber}.pdf`
+
     try {
-      const waResult = await sendReceiptDocument({
+      const templateResult = await sendReceiptWhatsApp({
         recipientPhone: normalizePhone(student.phone),
-        pdfUrl,
-        receiptNumber:  receiptRaw.receiptNumber,
         studentName:    student.fullName,
+        receiptNumber:  receiptRaw.receiptNumber,
         amount:         receiptRaw.payment.amount.toString(),
         month:          monthName(feeRecord.month),
         year:           feeRecord.year,
+        pdfUrlPath,
       })
 
-      if (waResult.success) {
+      if (templateResult.success) {
         const now = new Date()
 
         try {
@@ -317,16 +325,46 @@ export async function createReceiptService(
             receiptNumber: receiptRaw.receiptNumber,
             error: dbError instanceof Error ? dbError.message : 'Unknown error',
           })
-          // DB update failed but message was sent — return with pdfUrl only
+          // DB update failed but the template message was sent -- return
+          // with pdfUrl only, skip the best-effort document attempt below.
           return mapReceiptDetail({ ...receiptRaw, pdfUrl })
         }
 
         await safeLog('WHATSAPP_RECEIPT_SENT', {
           receiptId:     receiptRaw.id,
           receiptNumber: receiptRaw.receiptNumber,
-          messageId:     waResult.messageId,
+          messageId:     templateResult.messageId,
           phone:         normalizePhone(student.phone),
         })
+
+        // (b) Best-effort PDF document -- only succeeds within the 24h
+        //     window. Never affects whatsappSent; failures are logged only.
+        try {
+          const documentResult = await sendReceiptDocument({
+            recipientPhone: normalizePhone(student.phone),
+            pdfUrl,
+            receiptNumber:  receiptRaw.receiptNumber,
+            studentName:    student.fullName,
+            amount:         receiptRaw.payment.amount.toString(),
+            month:          monthName(feeRecord.month),
+            year:           feeRecord.year,
+          })
+
+          if (!documentResult.success) {
+            await safeLog('WHATSAPP_DOCUMENT_FAILED', {
+              receiptId:     receiptRaw.id,
+              receiptNumber: receiptRaw.receiptNumber,
+              phone:         normalizePhone(student.phone),
+              error:         documentResult.error,
+            })
+          }
+        } catch (docError) {
+          await safeLog('WHATSAPP_DOCUMENT_FAILED', {
+            receiptId:     receiptRaw.id,
+            receiptNumber: receiptRaw.receiptNumber,
+            error: docError instanceof Error ? docError.message : 'Unknown WhatsApp error',
+          })
+        }
 
         return mapReceiptDetail({
           ...receiptRaw,
@@ -340,7 +378,7 @@ export async function createReceiptService(
           receiptId:     receiptRaw.id,
           receiptNumber: receiptRaw.receiptNumber,
           phone:         normalizePhone(student.phone),
-          error:         waResult.error,
+          error:         templateResult.error,
         })
       }
     } catch (waError) {
@@ -351,7 +389,7 @@ export async function createReceiptService(
       })
     }
 
-    // WhatsApp failed — return with pdfUrl, whatsappSent remains false
+    // WhatsApp template failed -- return with pdfUrl, whatsappSent remains false
     return mapReceiptDetail({ ...receiptRaw, pdfUrl })
 
   } catch (pdfError) {
@@ -360,15 +398,14 @@ export async function createReceiptService(
       receiptNumber: receiptRaw.receiptNumber,
       error: pdfError instanceof Error ? pdfError.message : 'Unknown error',
     })
-    // Return receipt with pdfUrl = null — WhatsApp not attempted
+    // Return receipt with pdfUrl = null -- WhatsApp not attempted
     return mapReceiptDetail(receiptRaw)
   }
 
-  // Unreachable — every branch above returns — kept only to satisfy the
+  // Unreachable -- every branch above returns -- kept only to satisfy the
   // batch variable being referenced for the eslint no-unused-vars rule
   void batch
 }
-
 // ── getReceiptService ───────────────────────────────────────────────────────────
 // Returns full receipt detail for admin or student view.
 // studentId is passed for student-facing calls to enforce ownership.
@@ -402,10 +439,12 @@ export async function getReceiptService(
 // Manually resends an already-generated PDF receipt via WhatsApp.
 // Admin-only action — no ownership check (mirrors getReceiptService's
 // admin-call convention of omitting studentId).
-// Reuses sendReceiptDocument() — never regenerates the PDF and never
-// calls generateReceiptPdf() / uploadReceiptPdf().
-// whatsappSent / whatsappSentAt are only updated after a confirmed
-// successful send, consistent with createReceiptService's own pattern.
+// Sends the approved template first (reliable, exempt from the 24-hour
+// window) — this alone determines success/failure and whatsappSent.
+// The PDF document is then attempted as a best-effort bonus; its failure
+// is logged but never fails the request or affects whatsappSent, since
+// it's restricted to the 24-hour window and the student was already
+// notified via the template either way.
 
 export async function resendWhatsAppReceiptService(
   receiptId: number
@@ -433,32 +472,63 @@ export async function resendWhatsAppReceiptService(
   const student   = receiptRaw.payment.feeRecord.studentBatch.student
   const feeRecord = receiptRaw.payment.feeRecord
 
-  // 3. Reuse existing sendReceiptDocument() — no duplicated WhatsApp logic
-  const waResult = await sendReceiptDocument({
+  // 3. Send the approved template — reliable, authoritative for success/failure
+  const pdfUrlPath = `${receiptRaw.year}/${receiptRaw.receiptNumber}.pdf`
+
+  const templateResult = await sendReceiptWhatsApp({
     recipientPhone: normalizePhone(student.phone),
-    pdfUrl:         receiptRaw.pdfUrl,
-    receiptNumber:  receiptRaw.receiptNumber,
     studentName:    student.fullName,
+    receiptNumber:  receiptRaw.receiptNumber,
     amount:         receiptRaw.payment.amount.toString(),
     month:          monthName(feeRecord.month),
     year:           feeRecord.year,
+    pdfUrlPath,
   })
 
-  if (!waResult.success) {
+  if (!templateResult.success) {
     await safeLog('WHATSAPP_RECEIPT_RESEND_FAILED', {
       receiptId:     receiptRaw.id,
       receiptNumber: receiptRaw.receiptNumber,
       phone:         normalizePhone(student.phone),
-      error:         waResult.error,
+      error:         templateResult.error,
     })
     throw new AppError(
-      waResult.error ?? 'Failed to send WhatsApp message',
+      templateResult.error ?? 'Failed to send WhatsApp message',
       502,
       'WHATSAPP_SEND_FAILED'
     )
   }
 
-  // 4. Update whatsappSent / whatsappSentAt only after confirmed success
+  // 4. Best-effort PDF document -- only succeeds within the 24h window.
+  //    Never affects success/failure or whatsappSent below.
+  try {
+    const documentResult = await sendReceiptDocument({
+      recipientPhone: normalizePhone(student.phone),
+      pdfUrl:         receiptRaw.pdfUrl,
+      receiptNumber:  receiptRaw.receiptNumber,
+      studentName:    student.fullName,
+      amount:         receiptRaw.payment.amount.toString(),
+      month:          monthName(feeRecord.month),
+      year:           feeRecord.year,
+    })
+
+    if (!documentResult.success) {
+      await safeLog('WHATSAPP_DOCUMENT_RESEND_FAILED', {
+        receiptId:     receiptRaw.id,
+        receiptNumber: receiptRaw.receiptNumber,
+        phone:         normalizePhone(student.phone),
+        error:         documentResult.error,
+      })
+    }
+  } catch (docError) {
+    await safeLog('WHATSAPP_DOCUMENT_RESEND_FAILED', {
+      receiptId:     receiptRaw.id,
+      receiptNumber: receiptRaw.receiptNumber,
+      error: docError instanceof Error ? docError.message : 'Unknown WhatsApp error',
+    })
+  }
+
+  // 5. Update whatsappSent / whatsappSentAt only after confirmed template success
   const now = new Date()
 
   try {
@@ -479,7 +549,7 @@ export async function resendWhatsAppReceiptService(
   await safeLog('WHATSAPP_RECEIPT_RESENT', {
     receiptId:     receiptRaw.id,
     receiptNumber: receiptRaw.receiptNumber,
-    messageId:     waResult.messageId,
+    messageId:     templateResult.messageId,
     phone:         normalizePhone(student.phone),
   })
 
@@ -582,7 +652,6 @@ export async function getStudentReceiptsService(
 
   return rawReceipts.map(mapReceiptSummary)
 }
-
 // ── mapReceiptSummary / mapReceiptDetail ─────────────────────────────────────────
 // Both compute the receipt's remaining balance AS OF its own payment (via
 // computeReceiptBalance) and strip the raw feeRecord.payments array that was
