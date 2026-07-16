@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button';
 import { useMyPerformance } from '@/hooks/useMyPerformance';
 import { StudentPerformanceTable } from './StudentPerformanceTable';
 import { StudentPerformancePagination } from './StudentPerformancePagination';
+import { StudentPerformanceChart } from './StudentPerformanceChart';
 
 // Mirrors paginationSchema in src/lib/validators/common.ts exactly
 // (page default 1, limit default 20, limit max 100) — same convention as
@@ -82,6 +83,8 @@ export function StudentPerformancePageContent() {
         isLoading={isPending}
         onPageChange={setPage}
       />
+
+      <StudentPerformanceChart />
     </div>
   );
 }
