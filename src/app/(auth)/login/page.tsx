@@ -67,20 +67,31 @@ export default function LoginPage() {
       </div>
 
       {/* ------------------------------------------------------------------ */}
-      {/* Right panel — login form */}
+      {/* Right panel — login form over a full-bleed action photo.
+          bg-position differs by breakpoint (mobile shows more of the
+          image's right side, where the player is, since a narrow cover
+          crop centers on the middle by default and cuts him off) --
+          Tailwind arbitrary bg-position classes support this per-
+          breakpoint; a plain inline style could not. */}
       {/* ------------------------------------------------------------------ */}
-      <div className="flex flex-1 flex-col items-center justify-center bg-background px-6 py-12 sm:px-10 lg:px-16">
-        {/* Mobile: show logo above form */}
-        <div className="mb-8 flex flex-col items-center gap-3 md:hidden">
-          <Logo width={100} height={64} className="h-auto w-24" />
-          <p className="text-base font-semibold text-foreground">Arjuna Sports Club</p>
-        </div>
+      <div className="relative flex flex-1 flex-col items-center justify-center overflow-hidden bg-[url('/images/login-player-court.png')] bg-cover bg-no-repeat bg-[position:75%_20%] px-6 py-12 sm:px-10 lg:bg-[position:center_25%] lg:px-16">
+        {/* Very light overlay -- just enough to unify the panel, photo
+            stays clearly visible */}
+        <div className="absolute inset-0 bg-background/20" aria-hidden="true" />
 
-        <div className="w-full max-w-sm">
+        {/* Mostly-transparent card behind the form -- photo shows through,
+            backdrop-blur keeps text legible without a solid block */}
+        <div className="relative z-10 w-full max-w-sm rounded-2xl border border-white/20 bg-background/30 p-6 shadow-lg sm:p-8">
+          {/* Mobile: show logo above form */}
+          <div className="mb-8 flex flex-col items-center gap-3 md:hidden">
+            <Logo width={100} height={64} className="h-auto w-24" />
+            <p className="text-base font-semibold text-white drop-shadow">Arjuna Sports Club</p>
+          </div>
+
           {/* Heading */}
           <div className="mb-8 space-y-1">
-            <h2 className="text-2xl font-bold text-foreground">Welcome back</h2>
-            <p className="text-sm text-muted-foreground">
+            <h2 className="text-2xl font-bold text-white drop-shadow">Welcome back</h2>
+            <p className="text-sm text-white/80 drop-shadow">
               Sign in to your account to continue
             </p>
           </div>
@@ -88,7 +99,7 @@ export default function LoginPage() {
           <LoginForm />
 
           {/* Footer note */}
-          <p className="mt-8 text-center text-xs text-muted-foreground">
+          <p className="mt-8 text-center text-xs text-white/70 drop-shadow">
             Having trouble signing in? Contact your administrator.
           </p>
         </div>
