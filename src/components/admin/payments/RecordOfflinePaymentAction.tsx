@@ -25,7 +25,7 @@
 
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { toast } from 'sonner';
 import { Banknote } from 'lucide-react';
 import {
@@ -100,23 +100,30 @@ export function RecordOfflinePaymentAction() {
   const selectedFee = feeOptions.find((fee) => fee.id === feeRecordId);
 
   // Changing the student invalidates any previously-selected fee record
-  // from the old student's list.
-  useEffect(() => {
+  // from the old student's list. Computed during render (not an effect) —
+  // React's recommended pattern for "reset state when a related value
+  // changes": compare against the last-seen studentId and update
+  // synchronously in the same render, avoiding an extra commit+effect
+  // render pass for what is pure state derivation.
+  const [prevStudentId, setPrevStudentId] = useState(studentId);
+  if (studentId !== prevStudentId) {
+    setPrevStudentId(studentId);
     setFeeRecordId(undefined);
-  }, [studentId]);
+  }
 
   // Default the amount to the fee's current remaining balance whenever a
   // new fee record is selected — the admin can still edit it down for a
-  // partial collection.
-  useEffect(() => {
-    if (selectedFee) {
-      setAmount(selectedFee.remainingBalance);
-    } else {
-      setAmount('');
-    }
+  // partial collection. Computed during render (not an effect), same
+  // pattern as the studentId->feeRecordId reset above: compare against
+  // the last-seen feeRecordId and update both amount and the amount
+  // field-error synchronously in the same render, keeping them coupled
+  // exactly as before rather than splitting them across separate checks.
+  const [prevFeeRecordId, setPrevFeeRecordId] = useState(feeRecordId);
+  if (feeRecordId !== prevFeeRecordId) {
+    setPrevFeeRecordId(feeRecordId);
+    setAmount(selectedFee ? selectedFee.remainingBalance : '');
     if (errors.amount) setErrors((prev) => ({ ...prev, amount: undefined }));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [feeRecordId]);
+  }
 
   function handleOpenChange(next: boolean) {
     setOpen(next);

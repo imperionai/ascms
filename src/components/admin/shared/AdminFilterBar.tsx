@@ -150,10 +150,17 @@ export function AdminFilterBar<TStatus extends string = string>({
   }, [searchInput]);
 
   // Reflect an external reset (e.g. onReset clearing the parent's search
-  // state back to '') into the local input buffer.
-  useEffect(() => {
+  // state back to '') into the local input buffer. Computed during render
+  // (not an effect) — same pattern as the payment form's fixes: compare
+  // against the last-seen search value and sync synchronously. The
+  // debounce effect above still fires identically afterward (it depends
+  // on searchInput, unaffected by how searchInput was set) — this only
+  // removes one wasted render pass, not any behavior.
+  const [prevSearch, setPrevSearch] = useState(search);
+  if (search !== prevSearch) {
+    setPrevSearch(search);
     setSearchInput(search ?? '');
-  }, [search]);
+  }
 
   // ── Year: local buffer + debounce + validation, same pattern as FeesFilters ──
   const [yearInput, setYearInput] = useState(year !== undefined ? String(year) : '');
@@ -183,9 +190,15 @@ export function AdminFilterBar<TStatus extends string = string>({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [yearInput]);
 
-  useEffect(() => {
+  // Same render-time pattern as the search buffer above — reflects an
+  // external reset of `year` into the local input buffer without an
+  // extra effect-triggered render pass. The year debounce effect above
+  // still fires identically afterward, unaffected by how yearInput was set.
+  const [prevYear, setPrevYear] = useState(year);
+  if (year !== prevYear) {
+    setPrevYear(year);
     setYearInput(year !== undefined ? String(year) : '');
-  }, [year]);
+  }
 
   // ── Sport options ──
   const { data: sportsData } = useSports({ limit: SPORT_OPTIONS_LIMIT });

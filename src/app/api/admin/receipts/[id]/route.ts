@@ -8,7 +8,7 @@
 import { NextRequest } from 'next/server'
 import { idParamSchema } from '@/lib/validators/common'
 import { getReceiptService } from '@/lib/receipt/receipt.service'
-import { handleApiError, AppError } from '@/lib/errors'
+import { handleApiError } from '@/lib/errors'
 import { successResponse, errorResponse } from '@/lib/response'
 
 // ── GET /api/admin/receipts/[id] ────────────────────────────────────────────────
