@@ -1,11 +1,10 @@
 // src/app/api/auth/refresh/route.ts
 
-import { NextRequest } from 'next/server'
 import { refreshService, AuthServiceError } from '@/lib/auth/auth.service'
 import { getRefreshTokenCookie } from '@/lib/auth/session'
 import { successResponse, errorResponse, serverErrorResponse } from '@/lib/response'
 
-export async function POST(request: NextRequest) {
+export async function POST() {
   try {
     // 1. Read refresh token from HttpOnly cookie
     //    This route is in proxy.ts PUBLIC_ROUTES so middleware does not

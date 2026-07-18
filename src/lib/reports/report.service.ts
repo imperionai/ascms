@@ -219,30 +219,6 @@ function dateLabel(date: Date): string {
   return date.toISOString().slice(0, 10)
 }
 
-function groupByDate<T extends { paidAt: Date | null; amount: Prisma.Decimal }>(
-  rows: T[]
-): FinancialBreakdownItem[] {
-  const map = new Map<string, { amount: Prisma.Decimal; count: number; online: Prisma.Decimal; offline: Prisma.Decimal }>()
-
-  for (const row of rows) {
-    const label = dateLabel(row.paidAt ?? new Date())
-    const existing = map.get(label) ?? {
-      amount:  new Prisma.Decimal(0),
-      count:   0,
-      online:  new Prisma.Decimal(0),
-      offline: new Prisma.Decimal(0),
-    }
-    existing.amount = existing.amount.add(row.amount)
-    existing.count += 1
-    // We don't have method here — use a separate grouper below
-    map.set(label, existing)
-  }
-
-  return Array.from(map.entries())
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([label, v]) => ({ label, ...v }))
-}
-
 type PaymentWithMethodAndDate = {
   paidAt:  Date | null
   amount:  Prisma.Decimal

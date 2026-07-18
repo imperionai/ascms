@@ -3,6 +3,7 @@
 import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from './context';
+import { ROLE_DASHBOARD } from './context';
 import type { Role } from '@/frontend/types/auth';
 
 /**
@@ -41,22 +42,12 @@ export function useRoleGuard(requiredRole: Role) {
     }
 
     if (user.role !== requiredRole) {
-      const fallback = roleFallback(user.role);
-      router.replace(fallback);
+      // Reuses the single source of truth for role→route mapping (context.tsx)
+      // instead of maintaining a second, separately-drifting copy here.
+      router.replace(ROLE_DASHBOARD[user.role]);
     }
   }, [isLoading, isAuthenticated, user, requiredRole, router]);
 
   const isAuthorized = !isLoading && isAuthenticated && user?.role === requiredRole;
   return { isLoading, isAuthorized };
-}
-
-function roleFallback(role: Role): string {
-  switch (role) {
-    case 'ADMIN':
-      return '/dashboard';
-    case 'COACH':
-      return '/coach-dashboard';
-    case 'STUDENT':
-      return '/student-dashboard';
-  }
 }

@@ -5,19 +5,18 @@
 // No query params — always returns full dashboard snapshot.
 // No business logic here — all work is in report.service.ts.
 
-import { NextRequest } from 'next/server'
 import { getDashboardStats } from '@/lib/reports/report.service'
 import { handleApiError } from '@/lib/errors'
 import { successResponse } from '@/lib/response'
 
 // ── GET /api/admin/reports ──────────────────────────────────────────────────────
 
-export async function GET(_request: NextRequest) {
+export async function GET() {
   try {
     const stats = await getDashboardStats()
 
     return successResponse(
-      {
+ -     {
         students: stats.students,
         coaches:  stats.coaches,
         sports:   stats.sports,

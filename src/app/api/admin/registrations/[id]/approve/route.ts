@@ -11,6 +11,7 @@
 // body at all, exactly as before.
 
 import { NextRequest } from 'next/server'
+import { idParamSchema } from '@/lib/validators/common'
 import { approveRegistrationSchema } from '@/lib/validators/registration'
 import {
   approveRegistrationService,
@@ -31,11 +32,12 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
   try {
     // 1. Resolve and validate route param
     const { id } = await params
-    const registrationRequestId = parseInt(id, 10)
-
-    if (isNaN(registrationRequestId) || registrationRequestId <= 0) {
-      return errorResponse('Invalid registration request ID', 400)
+    const idParsed = idParamSchema.safeParse({ id })
+    if (!idParsed.success) {
+      const message = idParsed.error.issues[0]?.message ?? 'Invalid registration request ID'
+      return errorResponse(message, 400)
     }
+    const registrationRequestId = idParsed.data.id
 
     // 2. Extract admin user ID — set by middleware after JWT verification
     const adminUserIdHeader = request.headers.get('x-user-id')
@@ -82,9 +84,6 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     )
 
   } catch (error) {
-    // BatchUnavailableError extends RegistrationServiceError — check first,
-    // since it needs its structured unavailableBatches list included in the
-    // response body for the frontend to render replacement selectors.
     if (error instanceof BatchUnavailableError) {
       return errorResponse(error.message, error.statusCode, {
         unavailableBatches: error.unavailableBatches,

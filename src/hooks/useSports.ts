@@ -2,7 +2,7 @@
 
 import { useQuery } from '@tanstack/react-query'
 import { listSports } from '@/frontend/api/sport'
-import type { ListSportsParams, SportsListResult } from '@/frontend/types/sport'
+import type { ListSportsParams } from '@/frontend/types/sport'
 
 export const sportsListKey = (params?: ListSportsParams) => ['sports', 'list', params] as const
 

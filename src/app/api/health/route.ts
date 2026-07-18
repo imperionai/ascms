@@ -1,108 +1,45 @@
 // src/app/api/health/route.ts
 // GET /api/health
-// Monitors 5 services: Database, Razorpay, WhatsApp API, JWT config, Settings table
+// Public endpoint for uptime monitoring (Vercel, UptimeRobot, Pingdom, etc.)
+// — proxy.ts PUBLIC_ROUTES intentionally leaves this unauthenticated so
+// external monitors can reach it without credentials.
+//
+// Deliberately minimal: does NOT expose database connectivity/latency,
+// third-party integration configuration status (Razorpay/WhatsApp/JWT),
+// or any other infrastructure detail — that information has real
+// reconnaissance value to an attacker mapping the app's stack, and
+// monitoring tools only need a binary healthy/unhealthy signal.
+//
+// For detailed per-service diagnostics, use the admin-only
+// GET /api/admin/health endpoint instead (requires ADMIN auth via
+// proxy.ts ROLE_ROUTES).
 
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 
-interface ServiceHealth {
-  name: string
-  status: 'healthy' | 'degraded' | 'down'
-  latencyMs?: number
-  error?: string
-}
-
 export async function GET() {
-  const services: ServiceHealth[] = []
-  const startTime = Date.now()
-
-  // 1. Database
   try {
-    const dbStart = Date.now()
+    // Minimal liveness check — confirms the app can reach the database
+    // at all, without exposing latency, error detail, or which specific
+    // service failed.
     await prisma.$queryRaw`SELECT 1`
-    services.push({
-      name: 'database',
-      status: 'healthy',
-      latencyMs: Date.now() - dbStart,
-    })
-  } catch (error) {
-    services.push({
-      name: 'database',
-      status: 'down',
-      error: 'Cannot connect to PostgreSQL',
-    })
-  }
 
-  // 2. Razorpay config
-  services.push({
-    name: 'razorpay',
-    status:
-      process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET
-        ? 'healthy'
-        : 'degraded',
-    error:
-      !process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET
-        ? 'Razorpay credentials missing'
-        : undefined,
-  })
-
-  // 3. WhatsApp config
-  services.push({
-    name: 'whatsapp',
-    status:
-      process.env.WHATSAPP_ACCESS_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID
-        ? 'healthy'
-        : 'degraded',
-    error:
-      !process.env.WHATSAPP_ACCESS_TOKEN
-        ? 'WhatsApp access token missing'
-        : undefined,
-  })
-
-  // 4. JWT config
-  services.push({
-    name: 'jwt',
-    status:
-      process.env.JWT_ACCESS_SECRET && process.env.JWT_REFRESH_SECRET
-        ? 'healthy'
-        : 'down',
-    error:
-      !process.env.JWT_ACCESS_SECRET || !process.env.JWT_REFRESH_SECRET
-        ? 'JWT secrets missing'
-        : undefined,
-  })
-
-  // 5. Settings table
-  try {
-    const settingsStart = Date.now()
-    await prisma.setting.findFirst({ where: { key: 'maintenance_mode' } })
-    services.push({
-      name: 'settings',
-      status: 'healthy',
-      latencyMs: Date.now() - settingsStart,
-    })
-  } catch {
-    services.push({
-      name: 'settings',
-      status: 'degraded',
-      error: 'Cannot read settings table',
-    })
-  }
-
-  const allHealthy = services.every((s) => s.status === 'healthy')
-  const anyDown = services.some((s) => s.status === 'down')
-
-  return NextResponse.json(
-    {
-      success: true,
-      message: allHealthy ? 'All systems operational' : 'Some services degraded',
-      data: {
-        status: anyDown ? 'down' : allHealthy ? 'healthy' : 'degraded',
-        totalLatencyMs: Date.now() - startTime,
-        services,
+    return NextResponse.json(
+      {
+        status:    'ok',
         timestamp: new Date().toISOString(),
+        version:   process.env.APP_VERSION ?? '1.0.0',
       },
-    },
-    { status: anyDown ? 503 : 200 }
-  )
+      { status: 200 }
+    )
+  } catch {
+    return NextResponse.json(
+      {
+        status:    'down',
+        timestamp: new Date().toISOString(),
+        version:   process.env.APP_VERSION ?? '1.0.0',
+      },
+      { status: 503 }
+    )
+  }
 }

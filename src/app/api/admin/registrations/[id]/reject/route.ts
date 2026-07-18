@@ -5,6 +5,7 @@
 // No business logic here — all work is in registration.service.ts.
 
 import { NextRequest } from 'next/server'
+import { idParamSchema } from '@/lib/validators/common'
 import { rejectRegistrationSchema } from '@/lib/validators/registration'
 import {
   rejectRegistrationService,
@@ -24,11 +25,12 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
   try {
     // 1. Resolve and validate route param
     const { id } = await params
-    const registrationRequestId = parseInt(id, 10)
-
-    if (isNaN(registrationRequestId) || registrationRequestId <= 0) {
-      return errorResponse('Invalid registration request ID', 400)
+    const idParsed = idParamSchema.safeParse({ id })
+    if (!idParsed.success) {
+      const message = idParsed.error.issues[0]?.message ?? 'Invalid registration request ID'
+      return errorResponse(message, 400)
     }
+    const registrationRequestId = idParsed.data.id
 
     // 2. Extract admin user ID — set by middleware after JWT verification
     const adminUserIdHeader = request.headers.get('x-user-id')

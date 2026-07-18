@@ -287,6 +287,7 @@ export function ReceiptPdf({ data }: { data: ReceiptPdfData }) {
 
         {/* ── Header ── */}
         <View style={styles.header}>
+          {/* eslint-disable-next-line jsx-a11y/alt-text -- @react-pdf/renderer's Image component has no alt prop; this renders into a PDF document, not a browser DOM, so web accessibility semantics don't apply */}
           <Image style={styles.logo} src={LOGO_DATA_URI} />
           <View style={styles.headerText}>
             <Text style={styles.clubName}>{CLUB_NAME}</Text>
@@ -365,6 +366,7 @@ export function ReceiptPdf({ data }: { data: ReceiptPdfData }) {
 
         {/* ── Authorised signature ── */}
         <View style={styles.signatureSection}>
+          {/* eslint-disable-next-line jsx-a11y/alt-text -- @react-pdf/renderer's Image component has no alt prop; this renders into a PDF document, not a browser DOM, so web accessibility semantics don't apply */}
           <Image style={styles.signatureImage} src={SIG_DATA_URI} />
           <View style={styles.signatureLine}>
             <Text style={styles.signatureLabel}>Authorised Signatory</Text>

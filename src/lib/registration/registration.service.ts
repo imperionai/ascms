@@ -13,7 +13,6 @@
 
 import { prisma } from '@/lib/prisma'
 import { Prisma } from '@prisma/client'
-import { buildRegistrationSearchFilter } from '@/lib/search'
 import { buildFeeRecordCreateData } from '@/lib/fee/fee.service'
 import { logger } from '@/lib/logger'
 import { hashPassword } from '@/lib/auth/password'
@@ -209,6 +208,7 @@ async function validateUsername(
 
 export async function submitRegistrationService(
   input: RegistrationRequestInput,
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   meta: RegistrationRequestMeta
 ): Promise<SubmitRegistrationResult> {
 

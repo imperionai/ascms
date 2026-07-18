@@ -3,6 +3,7 @@
 
 export function useToast() {
   return {
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
     toast: (_message: string) => {},
   }
 }

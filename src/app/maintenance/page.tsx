@@ -12,7 +12,7 @@ export default function MaintenancePage() {
 
       <div className="mt-8 space-y-3">
         <h1 className="text-2xl font-bold text-foreground">
-          We're under maintenance
+          We&apos;re under maintenance
         </h1>
         <p className="max-w-sm text-sm text-muted-foreground">
           Arjuna Sports Club Management System is temporarily unavailable for scheduled
@@ -22,7 +22,7 @@ export default function MaintenancePage() {
 
       <div className="mt-8 rounded-lg border border-border bg-card px-6 py-4">
         <p className="text-xs text-muted-foreground">
-          If you're an administrator,{' '}
+          If you&apos;re an administrator,{' '}
           <a href="/login" className="font-medium text-primary underline-offset-2 hover:underline">
             sign in here
           </a>{' '}
