@@ -14,9 +14,8 @@ import { successResponse } from '@/lib/response'
 export async function GET() {
   try {
     const stats = await getDashboardStats()
-
     return successResponse(
- -     {
+      {
         students: stats.students,
         coaches:  stats.coaches,
         sports:   stats.sports,
