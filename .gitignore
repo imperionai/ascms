@@ -48,3 +48,5 @@ phase5*-backend-export.txt
 phase5*-missing-backend*.txt
 phase5*-route-comparison.txt
 phase*.txt
+.vercel
+.env*
