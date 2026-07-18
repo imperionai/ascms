@@ -3,7 +3,8 @@
 // DO NOT MODIFY without going through FINAL_REQUIREMENTS_v1.1.md change process
 
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
+  previewFeatures = ["driverAdapters"]
 }
 
 datasource db {
